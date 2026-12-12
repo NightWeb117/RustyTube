@@ -1,0 +1,107 @@
+[package]
+name = "rustytube"
+version = "0.2.0"
+edition = "2021"
+description = "A fast, lightweight YouTube app for Linux and Windows, written in Rust"
+license = "GPL-3.0-or-later"
+authors = ["RustyTube contributors"]
+readme = "README.md"
+repository = "https://github.com/NightWeb117/RustyTube"
+keywords = ["youtube", "video", "mpv", "yt-dlp", "egui"]
+categories = ["multimedia::video"]
+
+[[bin]]
+name = "rustytube"
+path = "src/main.rs"
+
+# Windows bundle only: tools\yt-dlp.exe, which runs the bundled Python with yt-dlp.
+[[bin]]
+name = "yt-dlp-shim"
+path = "src/bin/ytdlp_shim.rs"
+
+[dependencies]
+# GUI. We turn off the default extras and keep only what we need (lighter app).
+eframe = { version = "0.31", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Small HTTP client for downloading thumbnails.
+ureq = "2"
+# Image decoders for thumbnails (JPEG) and profile photos.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# Lets the built-in player talk to the window system (Wayland or X11).
+raw-window-handle = "0.6"
+# Loads the video player (libmpv) when the app starts, so one build works with any mpv version.
+libloading = "0.8"
+
+# The tray icon (Linux: the StatusNotifierItem standard that KDE, GNOME with AppIndicator, etc. use).
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.9", default-features = false, features = ["blocking", "async-io"] }
+
+# The tray icon on Windows (next to the clock).
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.28", default-features = false }
+
+# Make the final program small and fast.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# ----- Linux packages (see packaging/build-linux.sh) -----
+
+[package.metadata.deb]
+name = "rustytube"
+maintainer = "RustyTube contributors <noreply@invalid>"
+section = "video"
+license-file = ["LICENSE", "0"]
+priority = "optional"
+extended-description = """RustyTube is an unofficial YouTube app, not made or endorsed by YouTube or Google. \
+It plays videos with mpv and finds them with yt-dlp: For You, Shorts, live chat, \
+downloads, hover previews, watch together and animated themes."""
+# The app loads libmpv itself, so cargo-deb shouldn't guess library packages.
+depends = "libmpv2 | libmpv1, yt-dlp, python3, ffmpeg, libnotify-bin, coreutils"
+recommends = "firefox | firefox-esr"
+assets = [
+    ["target/release/rustytube", "usr/bin/", "755"],
+    ["packaging/linux/rustytube.desktop", "usr/share/applications/", "644"],
+    ["target/icons/16x16/apps/rustytube.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
+    ["target/icons/32x32/apps/rustytube.png", "usr/share/icons/hicolor/32x32/apps/", "644"],
+    ["target/icons/48x48/apps/rustytube.png", "usr/share/icons/hicolor/48x48/apps/", "644"],
+    ["target/icons/64x64/apps/rustytube.png", "usr/share/icons/hicolor/64x64/apps/", "644"],
+    ["target/icons/128x128/apps/rustytube.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
+    ["target/icons/256x256/apps/rustytube.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["target/icons/512x512/apps/rustytube.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
+    ["THIRD_PARTY_LICENSES.txt", "usr/share/doc/rustytube/", "644"],
+    ["THIRD_PARTY_NOTICES.md", "usr/share/doc/rustytube/", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "rustytube"
+summary = "Unofficial lightweight YouTube app (mpv + yt-dlp)"
+url = "https://github.com/NightWeb117/RustyTube"
+assets = [
+    { source = "target/release/rustytube", dest = "/usr/bin/rustytube", mode = "755" },
+    { source = "packaging/linux/rustytube.desktop", dest = "/usr/share/applications/rustytube.desktop", mode = "644" },
+    { source = "target/icons/16x16/apps/rustytube.png", dest = "/usr/share/icons/hicolor/16x16/apps/rustytube.png", mode = "644" },
+    { source = "target/icons/32x32/apps/rustytube.png", dest = "/usr/share/icons/hicolor/32x32/apps/rustytube.png", mode = "644" },
+    { source = "target/icons/48x48/apps/rustytube.png", dest = "/usr/share/icons/hicolor/48x48/apps/rustytube.png", mode = "644" },
+    { source = "target/icons/64x64/apps/rustytube.png", dest = "/usr/share/icons/hicolor/64x64/apps/rustytube.png", mode = "644" },
+    { source = "target/icons/128x128/apps/rustytube.png", dest = "/usr/share/icons/hicolor/128x128/apps/rustytube.png", mode = "644" },
+    { source = "target/icons/256x256/apps/rustytube.png", dest = "/usr/share/icons/hicolor/256x256/apps/rustytube.png", mode = "644" },
+    { source = "target/icons/512x512/apps/rustytube.png", dest = "/usr/share/icons/hicolor/512x512/apps/rustytube.png", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/rustytube/LICENSE", mode = "644", doc = true },
+    { source = "THIRD_PARTY_LICENSES.txt", dest = "/usr/share/licenses/rustytube/THIRD_PARTY_LICENSES.txt", mode = "644", doc = true },
+    { source = "THIRD_PARTY_NOTICES.md", dest = "/usr/share/licenses/rustytube/THIRD_PARTY_NOTICES.md", mode = "644", doc = true },
+]
+auto-req = "disabled"
+
+[package.metadata.generate-rpm.requires]
+# Fedora: mpv-libs and yt-dlp are in the main repos; full ffmpeg is in RPM Fusion (ffmpeg-free works too).
+mpv-libs = "*"
+yt-dlp = "*"
+python3 = "*"
+"(ffmpeg or ffmpeg-free)" = "*"
+"(libnotify or libnotify-tools)" = "*"
+coreutils = "*"

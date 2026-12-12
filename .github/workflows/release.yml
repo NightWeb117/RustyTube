@@ -1,0 +1,116 @@
+# Builds every download and publishes a GitHub release when a version tag (like v0.2.0) is pushed:
+#   git tag v0.2.1 && git push origin v0.2.1
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-release
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Install packaging tools
+        run: cargo install --locked cargo-zigbuild cargo-deb cargo-generate-rpm
+      - name: Build .tar.gz, .deb and .rpm
+        run: packaging/build-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  arch:
+    name: Arch package
+    needs: linux
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - name: Build the Arch package
+        run: |
+          ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          useradd -m builder
+          mkdir /tmp/arch
+          cp packaging/arch/PKGBUILD "dist/rustytube-$ver-linux-x86_64.tar.gz" /tmp/arch/
+          sed -i "s/^pkgver=.*/pkgver=$ver/" /tmp/arch/PKGBUILD
+          chown -R builder /tmp/arch
+          su builder -c 'cd /tmp/arch && makepkg -f --nodeps'
+          mkdir -p out && cp /tmp/arch/rustytube-*.pkg.tar.zst out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: out/*
+
+  windows:
+    name: Windows zip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Windows cross-compiler
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64 p7zip-full unzip
+      - run: rustup update stable && rustup default stable && rustup target add x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-release
+      - name: Build the Windows zip (downloads mpv, Python, yt-dlp, FFmpeg and Deno at checked versions)
+        run: packaging/build-windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+
+  publish:
+    name: Publish the release
+    needs: [linux, arch, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Make checksums and release notes
+        run: |
+          cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
+          ver="${GITHUB_REF_NAME#v}"
+          # This version's part of CHANGELOG.md, then the download guide.
+          awk -v v="## $ver" '$0 ~ "^## " {p = (index($0, v) == 1)} p' CHANGELOG.md | tail -n +2 > notes.md
+          cat >> notes.md <<'NOTES'
+
+          ## Which file do I need?
+
+          | System | File |
+          |---|---|
+          | Windows 10/11 | `…-windows-x64.zip`: unzip and run `rustytube.exe` |
+          | Arch, CachyOS, Manjaro | `….pkg.tar.zst`: `sudo pacman -U` it |
+          | Ubuntu, Debian, Mint | `….deb`: `sudo apt install ./` it |
+          | Fedora, openSUSE | `….rpm`: `sudo dnf install ./` it |
+          | Any other Linux | `…-linux-x86_64.tar.gz`: unpack and run `./install.sh` |
+
+          RustyTube is an unofficial app, not made or endorsed by YouTube or Google.
+          Windows may warn that the app is unrecognized: click **More info → Run anyway**.
+          NOTES
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "RustyTube ${GITHUB_REF_NAME#v}" --notes-file notes.md

@@ -1,0 +1,26 @@
+# Arch / CachyOS / Manjaro package, made from the portable Linux build
+# (packaging/build-linux.sh puts that .tar.gz next to this file and runs makepkg).
+pkgname=rustytube
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Unofficial lightweight YouTube app (mpv + yt-dlp)"
+arch=('x86_64')
+license=('GPL-3.0-or-later')
+depends=('mpv' 'yt-dlp' 'python' 'ffmpeg' 'libnotify' 'coreutils')
+optdepends=('firefox: signing in to your Google account')
+options=('!debug' '!strip')
+url="https://github.com/NightWeb117/RustyTube"
+source=("https://github.com/NightWeb117/RustyTube/releases/download/v$pkgver/rustytube-$pkgver-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    cd "rustytube-$pkgver-linux-x86_64"
+    install -Dm755 rustytube "$pkgdir/usr/bin/rustytube"
+    install -Dm644 rustytube.desktop "$pkgdir/usr/share/applications/rustytube.desktop"
+    for size in 16 32 48 64 128 256 512; do
+        install -Dm644 "icons/${size}x${size}/apps/rustytube.png" \
+            "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/rustytube.png"
+    done
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 THIRD_PARTY_LICENSES.txt THIRD_PARTY_NOTICES.md -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

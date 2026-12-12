@@ -1,0 +1,42 @@
+name: Bug report
+description: Something doesn't work right
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **If videos won't load, first update yt-dlp** (Settings shows how); that fixes most playback problems.
+        Please don't include your cookies, passwords or other private information.
+  - type: input
+    id: version
+    attributes:
+      label: RustyTube version
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Operating system, desktop and how you installed RustyTube
+      placeholder: "Fedora 43, GNOME Wayland, .rpm  /  Windows 11, zip"
+    validations:
+      required: true
+  - type: input
+    id: ytdlp
+    attributes:
+      label: yt-dlp version
+      description: Shown in Settings, or run `yt-dlp --version`
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Terminal output (optional)
+      description: Start RustyTube from a terminal and paste what it printed around the problem
+      render: text

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RustyTube
+GenericName=YouTube Player
+Comment=Unofficial lightweight YouTube app
+Exec=rustytube
+Icon=rustytube
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=youtube;video;music;
+StartupWMClass=rustytube
