@@ -38,6 +38,8 @@
 - **Your stats:** how much you watch, and what.
 - **Themes:** Linux desktop color schemes plus animated themes (Synthwave, Digital Rain,
   Ocean Deep, Lava Lamp, Thunderstorm and more).
+- **Make your own theme** in the theme creator and **share it** with everyone; themes other people
+  made show up under **Community** (see [themes/](themes/README.md)).
 - **Tray icon:** keep music playing with the window closed.
 
 | | |
@@ -51,13 +53,15 @@ Get the newest version from the **[Releases page](https://github.com/NightWeb117
 
 | System | File | How to install |
 |---|---|---|
-| **Windows 10/11** (64-bit) | `rustytube-…-windows-x64.zip` | Unzip it anywhere and run `rustytube.exe`. Everything it needs is inside. |
+| **Windows 10/11** (64-bit) | `rustytube-…-windows-x64-setup.exe` | Run the installer. It adds RustyTube to the Start menu (and your desktop if you like), with no admin rights needed. |
+| **Windows, no install** | `rustytube-…-windows-x64.zip` | Unzip it anywhere and run `rustytube.exe`. Everything it needs is inside. |
 | **Arch, CachyOS, Manjaro** | `rustytube-…-x86_64.pkg.tar.zst` | `sudo pacman -U rustytube-*.pkg.tar.zst` |
 | **Ubuntu, Debian, Mint, Pop!_OS** | `rustytube_…_amd64.deb` | `sudo apt install ./rustytube_*_amd64.deb` |
 | **Fedora, openSUSE** | `rustytube-….x86_64.rpm` | `sudo dnf install ./rustytube-*.x86_64.rpm` |
 | **Any other Linux** | `rustytube-…-linux-x86_64.tar.gz` | Unpack it, then run `./install.sh` (no sudo needed; it tells you what's missing). |
 
 The Linux versions run on distributions from about 2020 onward (glibc 2.31 or newer).
+To put RustyTube on your desktop, use **Settings → Add a shortcut to my desktop**.
 
 <details>
 <summary><b>Windows: "Windows protected your PC"?</b></summary>
@@ -114,8 +118,17 @@ Packages:
 - `packaging/build-windows.sh`: the Windows zip, cross-built on Linux. Needs mingw-w64, the
   `x86_64-pc-windows-gnu` Rust target, 7z and unzip. It downloads the bundled programs at fixed,
   checked versions.
+- `packaging/windows/rustytube.iss`: the Windows installer, made from that zip with
+  [Inno Setup](https://jrsoftware.org/isinfo.php) (the release workflow does this on Windows).
 
 Releases are built automatically by GitHub Actions when a version tag (like `v0.2.0`) is pushed.
+
+## Themes
+
+Click **🎨** at the top to pick a theme. To make your own, click **+ Create a theme**: pick your
+colors and see the whole app change as you go. **🌐 Share** sends your theme to this repository
+(GitHub fills everything in for you), and once it's approved everyone can pick it under
+**Community**. See [themes/README.md](themes/README.md) for details.
 
 ## Privacy
 

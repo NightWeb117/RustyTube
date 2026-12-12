@@ -4,7 +4,7 @@ Every theme in this folder shows up in RustyTube under **🎨 Themes → Communi
 
 ## Make and share a theme (no coding needed)
 
-1. In RustyTube, open **🎨 Themes** and click **＋ Create a theme**.
+1. In RustyTube, open **🎨 Themes** and click **+ Create a theme**.
 2. Pick a name and your colours. RustyTube changes as you go, so you can see how it looks.
 3. Click **🌐 Save and share…**. Your browser opens GitHub with your theme already filled in.
 4. Sign in to GitHub (a free account), then click **Commit changes… → Propose changes → Create pull request**.

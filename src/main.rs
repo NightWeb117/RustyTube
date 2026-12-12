@@ -8498,7 +8498,7 @@ impl App {
                                     ui.spacing_mut().item_spacing.y = 4.0;
                                     match t {
                                         None => {
-                                            let b = egui::Button::new(RichText::new("＋\nCreate a theme").size(15.0).color(tc().text))
+                                            let b = egui::Button::new(RichText::new("+\nCreate a theme").size(16.0).color(tc().text))
                                                 .min_size(Vec2::new(150.0, 84.0))
                                                 .corner_radius(rr(10))
                                                 .stroke(egui::Stroke::new(1.5_f32, tc().accent));
@@ -8582,6 +8582,10 @@ impl App {
                             }
                         });
                         ui.add_space(10.0);
+                    }
+                    // Hidden test option: RUSTYTUBE_THEMES=end scrolls down to these parts.
+                    if std::env::var("RUSTYTUBE_THEMES").as_deref() == Ok("end") && now < 12.0 {
+                        ui.scroll_to_cursor(Some(Align::BOTTOM));
                     }
                 });
             });

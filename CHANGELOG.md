@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Theme creator:** make your own theme with live preview and a readability check.
+- **Community themes:** share a theme to RustyTube's GitHub in a few clicks; shared themes appear
+  in everyone's theme picker.
+- **Desktop shortcut** button in Settings (Linux and Windows).
+- **Windows installer** (Start menu, optional desktop shortcut, uninstaller, no admin needed).
+
 ## 0.2.0 (2026-12-12)
 
 First public release.
