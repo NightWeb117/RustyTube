@@ -1,0 +1,14 @@
+{
+  "name": "Mint Chocolate",
+  "author": "RustyTube",
+  "description": "Dark chocolate with a fresh mint accent.",
+  "style": "dark",
+  "colors": {
+    "background": "#1d1612",
+    "surface": "#30241d",
+    "text": "#f3ebe4",
+    "subtext": "#b9a597",
+    "accent": "#5fe0b0",
+    "link": "#8ef0c8"
+  }
+}

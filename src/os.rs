@@ -465,3 +465,77 @@ pub fn set_login_item(on: bool, exe: &std::path::Path) {
         }
     }
 }
+
+/// Where the desktop shortcut goes: Desktop\RustyTube.lnk or ~/Desktop/rustytube.desktop.
+pub fn desktop_shortcut_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        // Ask Windows: the Desktop may have moved (for example into OneDrive).
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn SHGetFolderPathW(hwnd: isize, csidl: i32, token: isize, flags: u32, path: *mut u16) -> i32;
+        }
+        const CSIDL_DESKTOPDIRECTORY: i32 = 0x10;
+        let mut buf = [0u16; 260];
+        let desktop = if unsafe { SHGetFolderPathW(0, CSIDL_DESKTOPDIRECTORY, 0, 0, buf.as_mut_ptr()) } == 0 {
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            PathBuf::from(String::from_utf16_lossy(&buf[..n]))
+        } else {
+            home().join("Desktop")
+        };
+        desktop.join("RustyTube.lnk")
+    }
+    #[cfg(not(windows))]
+    {
+        user_dir("DESKTOP", "Desktop").join("rustytube.desktop")
+    }
+}
+
+/// Put a RustyTube shortcut on the desktop. `icon` = a picture file to use when RustyTube's
+/// icon isn't installed (Linux only).
+pub fn make_desktop_shortcut(exe: &std::path::Path, icon: Option<&std::path::Path>) -> Result<(), String> {
+    let path = desktop_shortcut_path();
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    #[cfg(windows)]
+    {
+        let _ = icon;
+        // Windows shortcuts (.lnk) are made with the WScript.Shell helper. The paths go in as
+        // environment variables, so no quoting can go wrong.
+        let script = "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:RT_LNK);$s.TargetPath=$env:RT_EXE;\
+                      $s.WorkingDirectory=$env:RT_DIR;$s.IconLocation=$env:RT_EXE+',0';$s.Description='Watch YouTube with RustyTube';$s.Save()";
+        let ok = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("RT_LNK", &path)
+            .env("RT_EXE", exe)
+            .env("RT_DIR", exe.parent().unwrap_or(exe))
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| e.to_string())?
+            .success();
+        if ok && path.exists() { Ok(()) } else { Err("Windows couldn't make the shortcut.".into()) }
+    }
+    #[cfg(not(windows))]
+    {
+        let exe_s = exe.display().to_string();
+        let exec = if exe_s.contains([' ', '"', '\\']) { format!("\"{}\"", exe_s.replace('\\', "\\\\").replace('"', "\\\"")) } else { exe_s };
+        let icon = icon.map_or("rustytube".to_string(), |p| p.display().to_string());
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=RustyTube\nGenericName=YouTube app\nComment=Watch YouTube with RustyTube\nExec={exec}\nIcon={icon}\nTerminal=false\nCategories=AudioVideo;Video;Player;\nStartupWMClass=rustytube\n"
+        );
+        std::fs::write(&path, entry).map_err(|e| e.to_string())?;
+        // Desktops only start shortcuts that are marked as programs (and GNOME also as trusted).
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+        let _ = Command::new("gio").args(["set"]).arg(&path).args(["metadata::trusted", "true"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        Ok(())
+    }
+}
+
+pub fn remove_desktop_shortcut() {
+    let _ = std::fs::remove_file(desktop_shortcut_path());
+}

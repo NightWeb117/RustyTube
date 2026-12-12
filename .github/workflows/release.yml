@@ -76,9 +76,52 @@ jobs:
           name: windows
           path: dist/*.zip
 
+  installer:
+    name: Windows installer
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - name: Build the installer with Inno Setup
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          Expand-Archive "dist/rustytube-$ver-windows-x64.zip" -DestinationPath target
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          New-Item -ItemType Directory -Force out | Out-Null
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\target\rustytube-$ver-windows-x64" "/O$PWD\out" packaging\windows\rustytube.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test it (install quietly, check the files, run RustyTube's icon writer, uninstall)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem out\*-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TASKS=desktopicon' -Wait
+          $app = "$env:LOCALAPPDATA\Programs\RustyTube"
+          foreach ($f in 'rustytube.exe','libmpv-2.dll','tools\yt-dlp.exe','tools\ffmpeg.exe','tools\deno.exe','python\python.exe') {
+            if (-not (Test-Path "$app\$f")) { throw "missing $f" }
+          }
+          if (-not (Test-Path "$([Environment]::GetFolderPath('Desktop'))\RustyTube.lnk")) { throw "no desktop shortcut" }
+          & "$app\tools\yt-dlp.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "yt-dlp doesn't run" }
+          Start-Process "$app\rustytube.exe" -ArgumentList '--write-icons',"$env:TEMP\rt-icons" -Wait
+          if (-not (Test-Path "$env:TEMP\rt-icons\256x256\apps\rustytube.png")) { throw "rustytube.exe didn't run" }
+          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 3
+          if (Test-Path "$app\rustytube.exe") { throw "uninstall left rustytube.exe" }
+          "Installer works."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: out/*.exe
+
   publish:
     name: Publish the release
-    needs: [linux, arch, windows]
+    needs: [linux, arch, windows, installer]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -101,7 +144,7 @@ jobs:
 
           | System | File |
           |---|---|
-          | Windows 10/11 | `…-windows-x64.zip`: unzip and run `rustytube.exe` |
+          | Windows 10/11 | `…-windows-x64-setup.exe`: the installer (Start menu and desktop shortcut). Or `…-windows-x64.zip`: unzip and run `rustytube.exe` |
           | Arch, CachyOS, Manjaro | `….pkg.tar.zst`: `sudo pacman -U` it |
           | Ubuntu, Debian, Mint | `….deb`: `sudo apt install ./` it |
           | Fedora, openSUSE | `….rpm`: `sudo dnf install ./` it |

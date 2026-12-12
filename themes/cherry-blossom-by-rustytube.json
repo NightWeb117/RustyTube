@@ -1,0 +1,14 @@
+{
+  "name": "Cherry Blossom",
+  "author": "RustyTube",
+  "description": "Soft pinks on a deep plum night.",
+  "style": "dark",
+  "colors": {
+    "background": "#1c1219",
+    "surface": "#2e1d29",
+    "text": "#fbe9f1",
+    "subtext": "#c9a3b6",
+    "accent": "#ff7eb6",
+    "link": "#ffb3d1"
+  }
+}

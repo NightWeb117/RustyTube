@@ -1,0 +1,15 @@
+{
+  "name": "Neon Arcade",
+  "author": "RustyTube",
+  "description": "Cyan and yellow neon over the synthwave grid.",
+  "style": "animated",
+  "animation": "Synthwave",
+  "colors": {
+    "background": "#0b0820",
+    "surface": "#1d1840",
+    "text": "#f0f6ff",
+    "subtext": "#a8b4e0",
+    "accent": "#22e5ff",
+    "link": "#ffe14d"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "Paper",
+  "author": "RustyTube",
+  "description": "Warm, calm and light, like a notebook.",
+  "style": "light",
+  "colors": {
+    "background": "#f6f1e7",
+    "surface": "#ece4d4",
+    "text": "#2b2620",
+    "subtext": "#6e6456",
+    "accent": "#c2410c",
+    "link": "#1d4ed8"
+  }
+}

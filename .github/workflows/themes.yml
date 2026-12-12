@@ -1,0 +1,20 @@
+# Checks Community themes (themes/*.json): valid, readable, and named sensibly.
+name: Themes
+
+on:
+  pull_request:
+    paths: ["themes/**"]
+  push:
+    branches: [main]
+    paths: ["themes/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check themes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/scripts/validate_themes.py
