@@ -35,6 +35,7 @@ You can stop RustyTube adding videos to your YouTube history with **Pause histor
 | **ntfy.sh** (or a relay server you choose) | Only while you're in a *Watch together* room | The room code, your chosen name, and the video and position you're at |
 | **Discord** (the app on your computer) | Only if you turn on the Discord status | The video title and channel you're watching, shown on your Discord profile |
 | **GitHub** (api.github.com) | Once a day | Asks for the newest yt-dlp version number (nothing about you) |
+| **GitHub** (api.github.com, github.com) | Once a day, unless you turn it off in Settings → Updates | Asks for RustyTube's newest version (nothing about you); downloads it if you update |
 | **GitHub** (api.github.com, raw.githubusercontent.com) | When you open the theme picker | Downloads the list of Community themes and any new ones (nothing about you) |
 
 Each of these services has its own privacy policy. Your IP address is visible to any server

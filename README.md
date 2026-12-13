@@ -65,6 +65,12 @@ Get the newest version from the **[Releases page](https://github.com/NightWeb117
 The Linux versions run on distributions from about 2020 onward (glibc 2.31 or newer).
 To put RustyTube on your desktop, use **Settings → Add a shortcut to my desktop**.
 
+**Updates:** from version 0.3.0, RustyTube checks GitHub once a day for a new version and offers to
+install it (or installs it by itself; see **Settings → Updates**). It updates the same way you installed
+it: the Windows installer or zip, the portable Linux version, or your package tool (pacman, apt, dnf or
+zypper, which asks for your password). Every download is checked against the release's `SHA256SUMS.txt`
+first. Version 0.2.0 doesn't have this yet, so update from it by hand once.
+
 <details>
 <summary><b>Windows: "Windows protected your PC"?</b></summary>
 

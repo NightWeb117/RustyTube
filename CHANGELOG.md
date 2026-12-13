@@ -10,6 +10,10 @@
   in everyone's theme picker.
 - **Desktop shortcut** button in Settings (Linux and Windows).
 - **Windows installer** (Start menu, optional desktop shortcut, uninstaller, no admin needed).
+- **Automatic updates:** RustyTube checks GitHub once a day and updates itself the way it was
+  installed (Windows installer or zip, portable Linux, pacman, apt, dnf or zypper). Choose
+  *Update by itself*, *Ask me first* or *Don't check* in Settings. Downloads are checked against
+  the release's SHA256SUMS.txt before anything is installed.
 
 ## 0.2.0 (2026-12-12)
 
