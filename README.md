@@ -21,8 +21,14 @@
 
 ## Features
 
-- **Watch anything:** For You, Shorts (scroll the wheel for the next one), Gaming, Live, Movies, search, channels and playlists. Videos play in
-  [mpv](https://mpv.io), so playback is smooth and light on your computer.
+- **Watch anything:** For You, Shorts, Gaming, Live, Movies, search, channels and playlists. Videos play
+  in [mpv](https://mpv.io), so playback is smooth and light on your computer.
+- **Fast and light:** For You appears the moment the app opens, and RustyTube uses little memory and
+  CPU, closing video players you aren't using.
+- **Movies:** full movies that are free to watch on YouTube, sorted into categories (Action, Comedy,
+  Horror, Sci-Fi, Family, Animation, Classics, Documentaries and more).
+- **Shorts:** scroll the mouse wheel (or swipe on a touchpad) for the next short. The next ones are
+  loaded while you watch, so they start instantly.
 - **Your account (optional):** sign in once to see your subscriptions, likes, Watch later, history and
   playlists. RustyTube never sees your password.
 - **Hover previews:** rest the mouse on a thumbnail to see the video play.
@@ -35,19 +41,22 @@
 - **Watch together:** watch in sync with friends over the internet, no account needed.
 - **Discord status** shows what you're watching (optional).
 - **Block channels** you never want to see, plus "Not interested".
-- **Your stats:** how much you watch, and what.
+- **Your stats:** how much you watch, and what, plus a **doom scroll counter** for Shorts
+  (how many today and in all, time spent, and how far you've scrolled).
 - **Themes:** Linux desktop color schemes plus animated themes (Synthwave, Digital Rain,
   Ocean Deep, Lava Lamp, Thunderstorm and more).
 - **Make your own theme** in the theme creator (colors, background picture, your own logo and more)
   and **share it** with everyone; themes other people made show up under **Community**
   (see [themes/](themes/README.md)).
 - **Tray icon:** keep music playing with the window closed.
+- **Automatic updates** on Windows and every Linux package type (see [Download](#download)).
 
 | | |
 |---|---|
 | ![Watching a video](docs/screenshots/watch.jpg) | ![Theme picker](docs/screenshots/themes.jpg) |
 | ![Gaming page with the Digital Rain theme](docs/screenshots/gaming.jpg) | ![Live page with the Ocean Deep theme](docs/screenshots/live.jpg) |
-| ![The theme creator with the Night City theme](docs/screenshots/theme-creator.jpg) | |
+| ![The Movies page with the Tokyo Night theme](docs/screenshots/movies.jpg) | ![Watching a short with the Aurora theme](docs/screenshots/shorts.jpg) |
+| ![Your stats with the doom scroll counter (example numbers), Catppuccin Mocha theme](docs/screenshots/stats.jpg) | ![The theme creator with the Night City theme](docs/screenshots/theme-creator.jpg) |
 
 ## Download
 
