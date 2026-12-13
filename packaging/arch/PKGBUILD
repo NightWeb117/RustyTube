@@ -1,7 +1,7 @@
 # Arch / CachyOS / Manjaro package, made from the portable Linux build
 # (packaging/build-linux.sh puts that .tar.gz next to this file and runs makepkg).
 pkgname=rustytube
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Unofficial lightweight YouTube app (mpv + yt-dlp)"
 arch=('x86_64')

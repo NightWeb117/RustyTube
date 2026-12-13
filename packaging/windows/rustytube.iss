@@ -1,7 +1,7 @@
 ; The Windows installer for RustyTube, made with Inno Setup 6 (https://jrsoftware.org/isinfo.php).
 ; It packs the folder from packaging/build-windows.sh (rustytube-VERSION-windows-x64).
 ;
-;   iscc /DAppVersion=0.2.0 /DSourceDir=..\..\target\rustytube-0.2.0-windows-x64 /O..\..\dist rustytube.iss
+;   iscc /DAppVersion=0.3.0 /DSourceDir=..\..\target\rustytube-0.3.0-windows-x64 /O..\..\dist rustytube.iss
 ;
 ; By default it installs just for you (no admin needed) into %LOCALAPPDATA%\Programs\RustyTube;
 ; it can also install for everyone. Your settings (%APPDATA%\rustytube) stay when you uninstall.

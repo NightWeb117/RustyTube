@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-13)
 
 - **Theme creator:** make your own theme with live preview and a readability check: colours
   (plus pop-up windows, hover, borders, search box, errors and video titles), a gradient, moving
