@@ -23,13 +23,14 @@ mod player;
 use player::{NativeDisplay, Player};
 mod os;
 mod usertheme;
+mod update;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1910,6 +1911,12 @@ struct Config {
     history_paused: bool, // don't add videos to your history (here or on YouTube)
     #[serde(default)]
     ytdlp_checked: String, // day we last checked for a newer yt-dlp
+    #[serde(default)]
+    update_mode: String, // RustyTube's own updates: "auto", "" (ask first) or "off"
+    #[serde(default)]
+    update_checked: String, // day we last checked for a newer RustyTube
+    #[serde(default)]
+    update_skip: String, // a version you chose to skip
 }
 
 impl Config {
@@ -6025,6 +6032,22 @@ enum EditorTab {
     Details,
 }
 
+/// Where RustyTube's own update is.
+enum Upd {
+    Idle,
+    Checking,
+    UpToDate,
+    CheckFailed(String),
+    Found(update::Release),
+    Downloading(update::Release, Arc<AtomicU64>),
+    Installing(update::Release),
+    /// Installed; used once RustyTube starts again.
+    Ready(update::Release),
+    /// Downloaded; installs when RustyTube closes (Windows).
+    OnExit(update::Release, PathBuf),
+    Failed(update::Release, String, Option<PathBuf>),
+}
+
 /// The theme creator's state.
 struct ThemeEditor {
     file: usertheme::ThemeFile, // its pictures are in usertheme::drafts_dir() until you save
@@ -6235,6 +6258,10 @@ enum Msg {
     Liked(String, Result<bool, String>),
     /// Community themes finished downloading: how many there are.
     CommunityThemes(Result<usize, String>),
+    /// Is there a newer RustyTube? (the answer, checked by hand)
+    UpdateChecked(Result<Option<update::Release>, String>, bool),
+    /// The update finished downloading: (installed now, or downloaded to install on close)
+    UpdateDone(Result<Option<update::After>, String>, Option<PathBuf>),
     /// A picture for the theme creator is ready: ("logo" or "background", its file name in the drafts folder).
     ThemePicture(&'static str, Option<Result<String, String>>),
     Commented(String, Result<(), String>, String),
@@ -6337,6 +6364,10 @@ struct App {
     live_cat: Option<String>,                 // the chip picked ("For you" = None)
     live_feeds: HashMap<String, GameFeed>,
     ytdlp: Option<Result<YtDlpInfo, String>>,
+    upd: Upd,
+    upd_kind: update::Kind,
+    upd_banner: bool,
+    upd_notes: bool,
     ytdlp_checking: bool,
     next_ready_for: Option<String>,
     hover: (String, f64),
@@ -6493,6 +6524,10 @@ impl App {
             live_feeds: HashMap::new(),
             ytdlp: None,
             ytdlp_checking: false,
+            upd: Upd::Idle,
+            upd_kind: update::Kind::detect(),
+            upd_banner: false,
+            upd_notes: false,
             next_ready_for: None,
             hover: (String::new(), 0.0),
             media_cache: HashMap::new(),
@@ -6685,6 +6720,14 @@ impl App {
         // Once a day: is yt-dlp (what talks to YouTube) up to date?
         if app.config.ytdlp_checked != today().to_string() && std::env::var_os("RUSTYTUBE_MUTE").is_none() {
             app.check_ytdlp(&cc.egui_ctx);
+        }
+        // Once a day: is there a newer RustyTube? (Test copies only check a test server.)
+        let test_server = std::env::var_os("RUSTYTUBE_UPDATE_API").is_some();
+        if app.config.update_mode != "off"
+            && (app.config.update_checked != today().to_string() || test_server)
+            && (std::env::var_os("RUSTYTUBE_MUTE").is_none() || test_server)
+        {
+            app.check_update(&cc.egui_ctx, false);
         }
         if dropped_old {
             app.account_warning = "RustyTube now keeps its own Google login, so it can't clash with your browser. \
@@ -7809,6 +7852,223 @@ impl App {
         });
     }
 
+    fn check_update(&mut self, ctx: &egui::Context, manual: bool) {
+        self.upd = Upd::Checking;
+        let (tx, c) = (self.tx.clone(), ctx.clone());
+        thread::spawn(move || {
+            let _ = tx.send(Msg::UpdateChecked(update::check(), manual));
+            c.request_repaint();
+        });
+    }
+
+    /// Download the update (and check it), then install it now, or (`on_exit`) when RustyTube closes.
+    fn start_update(&mut self, r: update::Release, ctx: &egui::Context, on_exit: bool) {
+        let got = Arc::new(AtomicU64::new(0));
+        self.upd = Upd::Downloading(r.clone(), got.clone());
+        self.upd_banner = true;
+        let (tx, c, kind) = (self.tx.clone(), ctx.clone(), self.upd_kind.clone());
+        // Keep the download bar moving.
+        let c2 = c.clone();
+        let busy = Arc::new(AtomicBool::new(true));
+        let b2 = busy.clone();
+        thread::spawn(move || {
+            while b2.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(250));
+                c2.request_repaint();
+            }
+        });
+        thread::spawn(move || {
+            let done = match update::download(&r, &kind, &got) {
+                Err(e) => (Err(e), None),
+                Ok(file) if on_exit => (Ok(None), Some(file)),
+                Ok(file) => {
+                    let _ = tx.send(Msg::UpdateDone(Ok(Some(update::After::Restart)), None)); // "installing…"
+                    (update::install(&kind, &file, true).map(Some), Some(file))
+                }
+            };
+            busy.store(false, Ordering::Relaxed);
+            let _ = tx.send(Msg::UpdateDone(done.0, done.1));
+            c.request_repaint();
+        });
+    }
+
+    /// Install the update now and start RustyTube again.
+    fn restart_for_update(&mut self, ctx: &egui::Context) {
+        match std::mem::replace(&mut self.upd, Upd::Idle) {
+            Upd::OnExit(r, file) => match update::install(&self.upd_kind, &file, true) {
+                Ok(_) => tray_quit(ctx.clone()),
+                Err(e) => self.upd = Upd::Failed(r, e, Some(file)),
+            },
+            other => {
+                self.upd = other;
+                update::relaunch_when_closed();
+                tray_quit(ctx.clone());
+            }
+        }
+    }
+
+    /// The bar at the top when there's a new RustyTube.
+    fn update_banner(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if !self.upd_banner {
+            return;
+        }
+        let cur = update::current();
+        let mut act: Option<&str> = None;
+        egui::Frame::new()
+            .fill(mix(tc().window, tc().accent, 0.12))
+            .stroke(egui::Stroke::new(1.0_f32, mix(tc().border, tc().accent, 0.5)))
+            .corner_radius(rr(8))
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let text = |ui: &mut egui::Ui, t: String| {
+                        ui.label(RichText::new(t).color(tc().text));
+                    };
+                    match &self.upd {
+                        Upd::Found(r) => {
+                            text(ui, format!("⬆ RustyTube {} is out (you have {cur}).", r.version));
+                            if self.upd_kind.can_update() {
+                                let label = if self.upd_kind.needs_password() { "Update now (asks for your password)" } else { "Update now" };
+                                if ui.button(label).clicked() {
+                                    act = Some("update");
+                                }
+                            } else if ui.button("Download page").on_hover_text(self.upd_kind.describe()).clicked() {
+                                act = Some("page");
+                            }
+                            if ui.button("What's new").clicked() {
+                                act = Some("notes");
+                            }
+                            if ui.button("Later").clicked() {
+                                act = Some("hide");
+                            }
+                            if ui.button("Skip this version").clicked() {
+                                act = Some("skip");
+                            }
+                        }
+                        Upd::Downloading(r, got) => {
+                            ui.spinner();
+                            let size = self.upd_kind.size_of(r).max(1);
+                            let done = got.load(Ordering::Relaxed);
+                            text(ui, format!("Downloading RustyTube {}…", r.version));
+                            ui.add(egui::ProgressBar::new((done as f32 / size as f32).min(1.0)).desired_width(180.0).show_percentage());
+                        }
+                        Upd::Installing(r) => {
+                            ui.spinner();
+                            if self.upd_kind.needs_password() {
+                                text(ui, format!("Installing RustyTube {}: type your password in the window that opened.", r.version));
+                            } else {
+                                text(ui, format!("Installing RustyTube {}…", r.version));
+                            }
+                        }
+                        Upd::Ready(r) => {
+                            text(ui, format!("✔ RustyTube {} is installed. It's used once you restart RustyTube.", r.version));
+                            if ui.button("Restart now").clicked() {
+                                act = Some("restart");
+                            }
+                            if ui.button("Later").clicked() {
+                                act = Some("hide");
+                            }
+                        }
+                        Upd::OnExit(r, _) => {
+                            text(ui, format!("✔ RustyTube {} is ready and installs when you close RustyTube.", r.version));
+                            if ui.button("Restart now").clicked() {
+                                act = Some("restart");
+                            }
+                            if ui.button("Later").clicked() {
+                                act = Some("hide");
+                            }
+                        }
+                        Upd::Failed(r, e, file) => {
+                            ui.label(RichText::new(format!("⚠ Couldn't update to {}: {e}", r.version)).color(tc().error));
+                            let cmd = file.as_ref().map(|f| update::manual_command(&self.upd_kind, f)).unwrap_or_default();
+                            if !cmd.is_empty() {
+                                text(ui, "You can install it from a terminal:".into());
+                                ui.label(RichText::new(&cmd).monospace().color(tc().text));
+                                if ui.button("Copy").clicked() {
+                                    ui.ctx().copy_text(cmd.clone());
+                                }
+                            }
+                            if ui.button("Try again").clicked() {
+                                act = Some("update");
+                            }
+                            if ui.button("Download page").clicked() {
+                                act = Some("page");
+                            }
+                            if ui.button("Close").clicked() {
+                                act = Some("hide");
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+            });
+        ui.add_space(6.0);
+        let release = match &self.upd {
+            Upd::Found(r) | Upd::Failed(r, ..) | Upd::Ready(r) | Upd::OnExit(r, _) | Upd::Downloading(r, _) | Upd::Installing(r) => Some(r.clone()),
+            _ => None,
+        };
+        match (act, release) {
+            (Some("update"), Some(r)) => self.start_update(r, ctx, false),
+            (Some("page"), Some(r)) => os::open(if r.page.is_empty() { format!("https://github.com/{}/releases", usertheme::GITHUB_REPO) } else { r.page }),
+            (Some("notes"), _) => self.upd_notes = true,
+            (Some("hide"), _) => self.upd_banner = false,
+            (Some("skip"), Some(r)) => {
+                self.config.update_skip = r.version;
+                self.config.save();
+                self.upd_banner = false;
+            }
+            (Some("restart"), _) => self.restart_for_update(ctx),
+            _ => {}
+        }
+    }
+
+    /// The release notes of the new version.
+    fn update_notes_window(&mut self, ctx: &egui::Context) {
+        if !self.upd_notes {
+            return;
+        }
+        let r = match &self.upd {
+            Upd::Found(r) | Upd::Failed(r, ..) | Upd::Ready(r) | Upd::OnExit(r, _) | Upd::Downloading(r, _) | Upd::Installing(r) => r.clone(),
+            _ => {
+                self.upd_notes = false;
+                return;
+            }
+        };
+        let mut open = true;
+        egui::Window::new(RichText::new(format!("What's new in RustyTube {}", r.version)).size(17.0).color(tc().text))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(egui::Frame::window(&ctx.style()).fill(tc().window).inner_margin(Margin::same(18)))
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    for line in r.notes.lines() {
+                        let l = line.trim_end();
+                        if let Some(h) = l.strip_prefix("## ").or_else(|| l.strip_prefix("### ")).or_else(|| l.strip_prefix("# ")) {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(h).strong().size(15.0).color(tc().text));
+                        } else if l.starts_with('|') {
+                            // Tables (the download list) aren't needed here.
+                        } else if let Some(item) = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
+                            ui.label(RichText::new(format!("•  {}", item.replace("**", "").replace('`', ""))).color(tc().text));
+                        } else if !l.is_empty() {
+                            ui.label(RichText::new(l.replace("**", "").replace('`', "")).color(tc().text));
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                if ui.link("See it on GitHub").clicked() && !r.page.is_empty() {
+                    os::open(&r.page);
+                }
+            });
+        if !open {
+            self.upd_notes = false;
+        }
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = self.settings_open;
         let mut save = false;
@@ -7917,6 +8177,52 @@ impl App {
                 if ui.checkbox(&mut hp, "Pause history (videos aren't added, here or on YouTube)").changed() {
                     self.config.history_paused = hp;
                     save = true;
+                }
+                head(ui, "Updates");
+                ui.label(RichText::new(format!("RustyTube {}, installed as {}", update::current(), self.upd_kind.describe())).size(12.5).color(tc().sub));
+                let mut mode = self.config.update_mode.clone();
+                if mode != "auto" && mode != "off" {
+                    mode.clear();
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.radio_value(&mut mode, "auto".to_string(), "Update by itself");
+                    ui.radio_value(&mut mode, String::new(), "Ask me first");
+                    ui.radio_value(&mut mode, "off".to_string(), "Don't check");
+                });
+                if mode != self.config.update_mode {
+                    self.config.update_mode = mode.clone();
+                    save = true;
+                }
+                if mode == "auto" && self.upd_kind.needs_password() {
+                    ui.label(RichText::new("RustyTube is a system package here, so it still asks before updating (it needs your password).").size(12.5).color(tc().sub));
+                }
+                let mut check = false;
+                ui.horizontal(|ui| {
+                    match &self.upd {
+                        Upd::Checking => {
+                            ui.spinner();
+                            ui.label("Checking…");
+                        }
+                        Upd::UpToDate => {
+                            ui.label(RichText::new("✔ You have the newest version.").color(tc().text));
+                        }
+                        Upd::CheckFailed(e) => {
+                            ui.label(RichText::new(format!("Couldn't check: {e}")).color(tc().sub));
+                        }
+                        Upd::Idle => {}
+                        _ => {
+                            if ui.button("⬆ A new version is out: show it").clicked() {
+                                self.upd_banner = true;
+                                self.settings_open = false;
+                            }
+                        }
+                    }
+                    if matches!(self.upd, Upd::Idle | Upd::UpToDate | Upd::CheckFailed(_) | Upd::Found(_)) && ui.button("Check now").clicked() {
+                        check = true;
+                    }
+                });
+                if check {
+                    self.check_update(ctx, true);
                 }
                 head(ui, "yt-dlp (what RustyTube uses to reach YouTube)");
                 match &self.ytdlp {
@@ -12104,6 +12410,10 @@ fn feed_view(ui: &mut egui::Ui, feed: &Feed, thumbs: &mut Thumbs, now: f64, vert
 
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // A downloaded update installs now that RustyTube is closing (Windows).
+        if let Upd::OnExit(_, file) = &self.upd {
+            let _ = update::install(&self.upd_kind, file, false);
+        }
         for d in &self.downloads {
             if let Some(pid) = d.pid {
                 os::stop_pid(pid);
@@ -12291,6 +12601,48 @@ impl eframe::App for App {
                         }
                         Err(e) => self.snack = Some((format!("Couldn't remove it: {e}"), now)),
                     }
+                }
+                Msg::UpdateChecked(r, manual) => {
+                    self.config.update_checked = today().to_string();
+                    self.config.save();
+                    self.upd = match r {
+                        Err(e) => Upd::CheckFailed(e),
+                        Ok(None) => Upd::UpToDate,
+                        Ok(Some(rel)) => {
+                            let skipped = !manual && self.config.update_skip == rel.version;
+                            let auto = self.config.update_mode == "auto" && self.upd_kind.can_update() && !self.upd_kind.needs_password();
+                            if skipped {
+                                Upd::Found(rel)
+                            } else if auto && !manual {
+                                // Windows needs RustyTube closed to swap its files: get it ready, install on close.
+                                let on_exit = matches!(self.upd_kind, update::Kind::WinSetup { .. } | update::Kind::WinZip);
+                                self.start_update(rel, ctx, on_exit);
+                                continue;
+                            } else {
+                                self.upd_banner = true;
+                                Upd::Found(rel)
+                            }
+                        }
+                    };
+                }
+                Msg::UpdateDone(r, file) => {
+                    let rel = match &self.upd {
+                        Upd::Downloading(r, _) | Upd::Installing(r) => r.clone(),
+                        _ => continue,
+                    };
+                    self.upd_banner = true;
+                    self.upd = match (r, file) {
+                        // Downloaded and checked; now installing.
+                        (Ok(Some(update::After::Restart)), None) => Upd::Installing(rel),
+                        (Ok(None), Some(f)) => Upd::OnExit(rel, f),
+                        (Ok(Some(update::After::Quit)), _) => {
+                            // The installer is waiting for RustyTube to close.
+                            tray_quit(ctx.clone());
+                            Upd::Installing(rel)
+                        }
+                        (Ok(_), _) => Upd::Ready(rel),
+                        (Err(e), f) => Upd::Failed(rel, e, f),
+                    };
                 }
                 Msg::YtDlp(r) => {
                     self.config.ytdlp_checked = today().to_string();
@@ -13415,6 +13767,7 @@ impl eframe::App for App {
         }
         if self.settings_open {
             self.settings_window(ctx);
+            self.update_notes_window(ctx);
         }
         // For You: near the bottom? Load more.
         let near_end = ctx.data_mut(|d| {
@@ -13512,6 +13865,7 @@ impl eframe::App for App {
                 if !self.status.is_empty() {
                     ui.label(RichText::new(&self.status).color(tc().error));
                 }
+                self.update_banner(ui, ctx);
                 if !self.account_warning.is_empty() {
                     ui.label(RichText::new(format!("⚠ {}", self.account_warning)).color(Color32::from_rgb(255, 190, 90)));
                 }
@@ -13744,6 +14098,14 @@ fn main() -> eframe::Result {
         let (a, b) = (args[3].parse().unwrap_or(0.0), args[4].parse().unwrap_or(5.0));
         println!("{:?}", make_clip(&v, "RustyTube test clip", a, b, args[5] == "gif", None));
         return Ok(());
+    }
+    if args.get(1).map(String::as_str) == Some("--version") {
+        println!("RustyTube {}", update::current());
+        return Ok(());
+    }
+    // `rustytube --update-now`: update RustyTube without opening it (also used by the automatic tests).
+    if args.get(1).map(String::as_str) == Some("--update-now") {
+        std::process::exit(update::update_now_cli());
     }
     // `rustytube --write-icons DIR` writes the logo as PNG icons (for the app menu).
     if args.get(1).map(String::as_str) == Some("--write-icons") {

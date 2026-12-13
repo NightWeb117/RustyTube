@@ -1,0 +1,191 @@
+# Checks that RustyTube can update itself on every kind of install. Each test installs this
+# version, offers a made-up newer one (9.9.9) from a small server on the test machine, runs
+# `rustytube --update-now` and checks that 9.9.9 is what's installed afterwards.
+name: Update test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "updater-*"]
+    paths: ["src/update.rs", "packaging/**", ".github/workflows/update-test.yml", ".github/scripts/fake_release.py"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux-build:
+    name: Build Linux packages (this version and 9.9.9)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-release
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - run: cargo install --locked cargo-zigbuild cargo-deb cargo-generate-rpm
+      - name: Build both
+        run: |
+          packaging/build-linux.sh && mkdir old && mv dist/* old/
+          sed -i '0,/^version = ".*"/s//version = "9.9.9"/' Cargo.toml
+          packaging/build-linux.sh && mkdir new && mv dist/* new/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-test
+          path: |
+            old
+            new
+
+  arch-build:
+    name: Build Arch packages
+    needs: linux-build
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-test
+      - run: |
+          useradd -m builder
+          for which in old new; do
+            tgz=$(ls $which/rustytube-*-linux-x86_64.tar.gz); ver=$(basename $tgz | cut -d- -f2)
+            mkdir -p /tmp/$which && cp packaging/arch/PKGBUILD $tgz /tmp/$which/
+            sed -i "s/^pkgver=.*/pkgver=$ver/" /tmp/$which/PKGBUILD
+            chown -R builder /tmp/$which
+            su builder -c "cd /tmp/$which && makepkg -f --nodeps"
+            mkdir -p arch-$which && cp /tmp/$which/*.pkg.tar.zst arch-$which/
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-test
+          path: |
+            arch-old
+            arch-new
+
+  linux:
+    name: Update on ${{ matrix.image }}
+    needs: [linux-build, arch-build]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "ubuntu:24.04", "fedora:41", "archlinux:latest"]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-test
+      - uses: actions/download-artifact@v4
+        with:
+          name: arch-test
+      - uses: actions/checkout@v4
+        with:
+          path: src
+      - name: Install this version
+        run: |
+          case "${{ matrix.image }}" in
+            debian*|ubuntu*) apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q ./old/*.deb ;;
+            fedora*) dnf install -y -q ./old/*.rpm ;;
+            arch*) pacman -Syu --noconfirm --needed >/dev/null && pacman -U --noconfirm arch-old/*.pkg.tar.zst ;;
+          esac
+          rustytube --version
+      - name: Update it to 9.9.9
+        run: |
+          mkdir srv && cp new/* arch-new/* srv/
+          python3 src/.github/scripts/fake_release.py srv 8765 9.9.9
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory srv >/dev/null 2>&1 &
+          sleep 1
+          # In the container we're already the administrator, so "env" stands in for the password window.
+          RUSTYTUBE_UPDATE_API=http://127.0.0.1:8765/latest.json RUSTYTUBE_UPDATE_SUDO=env rustytube --update-now
+          test "$(rustytube --version)" = "RustyTube 9.9.9"
+          echo "Updated to 9.9.9 ✔"
+
+  windows-build:
+    name: Build Windows zips (this version and 9.9.9)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y mingw-w64 p7zip-full unzip
+      - run: rustup update stable && rustup default stable && rustup target add x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-release
+      - name: Build both
+        run: |
+          packaging/build-windows.sh
+          sed -i '0,/^version = ".*"/s//version = "9.9.9"/' Cargo.toml
+          packaging/build-windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-test
+          path: dist/*.zip
+
+  windows:
+    name: Update on Windows (installer and zip)
+    needs: windows-build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-test
+          path: dist
+      - name: Build both installers
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          New-Item -ItemType Directory -Force srv, unpacked | Out-Null
+          foreach ($zip in Get-ChildItem dist\*.zip) {
+            $ver = $zip.Name -replace '^rustytube-(.+)-windows-x64\.zip$', '$1'
+            Expand-Archive $zip.FullName -DestinationPath unpacked
+            & $iscc /Q "/DAppVersion=$ver" "/DSourceDir=$PWD\unpacked\rustytube-$ver-windows-x64" "/O$PWD\out-$ver" packaging\windows\rustytube.iss
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Copy-Item dist\rustytube-9.9.9-windows-x64.zip, out-9.9.9\*.exe srv\
+          python .github/scripts/fake_release.py srv 8765 9.9.9
+      - name: Update the installed version
+        shell: pwsh
+        run: |
+          function Version($exe) {
+            $p = Start-Process $exe -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput "$env:TEMP\v.txt"
+            (Get-Content "$env:TEMP\v.txt" -Raw).Trim()
+          }
+          Start-Process python -ArgumentList '-m','http.server','8765','--bind','127.0.0.1','--directory','srv' -WindowStyle Hidden
+          Start-Sleep 2
+          $env:RUSTYTUBE_UPDATE_API = 'http://127.0.0.1:8765/latest.json'
+          $old = Get-ChildItem out-*\*-setup.exe | Where-Object { $_.Name -notlike '*9.9.9*' } | Select-Object -First 1
+          Start-Process $old.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER' -Wait
+          $app = "$env:LOCALAPPDATA\Programs\RustyTube\rustytube.exe"
+          "Installed: $(Version $app)"
+          Start-Process $app -ArgumentList '--update-now' -Wait -NoNewWindow -RedirectStandardOutput "$env:TEMP\u.txt"
+          Get-Content "$env:TEMP\u.txt"
+          # The installer runs on its own once RustyTube has closed.
+          foreach ($i in 1..90) { Start-Sleep 2; if ((Version $app) -eq 'RustyTube 9.9.9') { break } }
+          $v = Version $app
+          if ($v -ne 'RustyTube 9.9.9') { throw "still $v" }
+          "Installer update: $v ✔"
+      - name: Update the zip version
+        shell: pwsh
+        run: |
+          function Version($exe) {
+            $p = Start-Process $exe -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput "$env:TEMP\v.txt"
+            (Get-Content "$env:TEMP\v.txt" -Raw).Trim()
+          }
+          Start-Process python -ArgumentList '-m','http.server','8765','--bind','127.0.0.1','--directory','srv' -WindowStyle Hidden
+          Start-Sleep 2
+          $env:RUSTYTUBE_UPDATE_API = 'http://127.0.0.1:8765/latest.json'
+          $old = Get-ChildItem dist\*.zip | Where-Object { $_.Name -notlike '*9.9.9*' } | Select-Object -First 1
+          Expand-Archive $old.FullName -DestinationPath C:\rt-zip
+          $app = (Get-ChildItem C:\rt-zip\*\rustytube.exe).FullName
+          "Unzipped: $(Version $app)"
+          Start-Process $app -ArgumentList '--update-now' -Wait -NoNewWindow -RedirectStandardOutput "$env:TEMP\u.txt"
+          Get-Content "$env:TEMP\u.txt"
+          foreach ($i in 1..60) { Start-Sleep 2; if ((Version $app) -eq 'RustyTube 9.9.9') { break } }
+          $v = Version $app
+          if ($v -ne 'RustyTube 9.9.9') { throw "still $v" }
+          if (-not (Test-Path (Join-Path (Split-Path $app) 'tools\yt-dlp.exe'))) { throw "tools missing after the update" }
+          "Zip update: $v ✔"

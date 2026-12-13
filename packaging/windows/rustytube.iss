@@ -5,7 +5,9 @@
 ;
 ; By default it installs just for you (no admin needed) into %LOCALAPPDATA%\Programs\RustyTube;
 ; it can also install for everyone. Your settings (%APPDATA%\rustytube) stay when you uninstall.
-; It also updates quietly with /VERYSILENT, which an updater can use later.
+; RustyTube's updater runs it quietly:  setup.exe /VERYSILENT /CURRENTUSER /UPDATE=1 /RELAUNCH=1
+;   /UPDATE=1    closes RustyTube's leftover processes (like the upload checker) first
+;   /RELAUNCH=1  starts RustyTube again afterwards
 
 #ifndef AppVersion
   #error Pass /DAppVersion=x.y.z
@@ -29,7 +31,7 @@ DefaultDirName={autopf}\RustyTube
 DefaultGroupName=RustyTube
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+PrivilegesRequiredOverridesAllowed=commandline dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -65,6 +67,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 
 [Run]
 Filename: "{app}\rustytube.exe"; Description: "Open RustyTube now"; Flags: nowait postinstall skipifsilent
+; After an automatic update (also when quiet).
+Filename: "{app}\rustytube.exe"; Description: "Open RustyTube"; Flags: nowait postinstall runasoriginaluser; Check: WantRelaunch
 
 [UninstallRun]
 ; Stop RustyTube (and its upload checker) so all its files can be removed.
@@ -74,3 +78,29 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM rustytube.exe"; Flags: runhi
 ; Python makes __pycache__ folders while RustyTube runs.
 Type: filesandordirs; Name: "{app}\python"
 Type: filesandordirs; Name: "{app}\tools"
+
+[Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+function WantRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+// When RustyTube updates itself: give it a moment to close, then stop anything of it that's
+// still running (the upload checker), so its files can be replaced.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  if IsUpdate then
+  begin
+    Sleep(1500);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM rustytube.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Sleep(500);
+  end;
+end;
