@@ -190,7 +190,9 @@ struct Shared {
 unsafe extern "C" fn on_update(ptr: *mut c_void) {
     let shared = &*(ptr as *const Shared);
     shared.dirty.store(true, Ordering::Release);
-    shared.egui.request_repaint();
+    // A tiny delay rather than "now": egui draws twice for every "now" request, which would draw the
+    // whole window two times for each video frame.
+    shared.egui.request_repaint_after(std::time::Duration::from_micros(1));
 }
 
 /// The native display of the window (lets mpv use hardware decoding without copies).
@@ -270,9 +272,9 @@ impl Player {
                 ("terminal", "no"),
                 ("ytdl", "yes"),
                 ("audio-client-name", "RustyTube"),
-                // Keep less video in memory than mpv's default.
-                ("demuxer-max-bytes", "48MiB"),
-                ("demuxer-max-back-bytes", "16MiB"),
+                // Keep less video in memory than mpv's default (still about a minute ahead at 1080p).
+                ("demuxer-max-bytes", "32MiB"),
+                ("demuxer-max-back-bytes", "8MiB"),
                 // If the connection drops for a moment, reconnect instead of treating it as the end of the video.
                 ("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"),
                 // Subtitles a bit higher, clear of the player's control bar.

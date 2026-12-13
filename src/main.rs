@@ -6365,6 +6365,12 @@ struct App {
     live_feeds: HashMap<String, GameFeed>,
     ytdlp: Option<Result<YtDlpInfo, String>>,
     upd: Upd,
+    /// When the preview player / the main player last went unused (0 = in use or not there).
+    hp_idle_at: f64,
+    player_idle_at: f64,
+    /// For You is showing the list saved last time; `home_touched`: you've scrolled or pointed at it since.
+    home_cached: bool,
+    home_touched: bool,
     /// A video that stopped before its end: (video id, reloads so far, when the last one was).
     revive: Option<(String, u32, f64)>,
     /// Reloading a video that stopped early: don't count it again or treat it as having ended.
@@ -6529,6 +6535,10 @@ impl App {
             ytdlp: None,
             ytdlp_checking: false,
             upd: Upd::Idle,
+            hp_idle_at: 0.0,
+            player_idle_at: 0.0,
+            home_cached: false,
+            home_touched: false,
             revive: None,
             reviving_until: 0.0,
             upd_kind: update::Kind::detect(),
@@ -6607,6 +6617,14 @@ impl App {
             rx,
             status: String::new(),
         };
+        // Show last time's For You straight away; the fresh one replaces it when it arrives.
+        if let Some(videos) = load_for_you_cache(&app.config) {
+            let done: HashMap<String, f32> = WATCHED.with(|w| w.borrow().clone());
+            let feed = app.feeds.get_mut(&Page::Home).unwrap();
+            feed.videos = videos.into_iter().filter(|v| !app.config.is_hidden(v) && done.get(&v.id).is_none_or(|f| *f < 0.9)).collect();
+            feed.loaded = !feed.videos.is_empty();
+            app.home_cached = feed.loaded;
+        }
         app.load(Page::Home, &cc.egui_ctx);
         for (id, spot) in &app.positions {
             set_watched(id, spot);
@@ -6800,6 +6818,7 @@ impl App {
                 return;
             }
             let mut token = None;
+            let t0 = std::time::Instant::now();
             let r = match page {
                 Page::Home => build_for_you(&h, signed, &done).map(|(v, t)| {
                     token = t;
@@ -6829,6 +6848,7 @@ impl App {
                 Page::History => fetch(&src(":ythis".into(), 60)),
                 Page::Watch | Page::Channel | Page::Playlist | Page::Playlists | Page::Downloads | Page::Offline | Page::Stats => return,
             };
+            plog(&format!("page {page:?} loaded in {:.1} s ({})", t0.elapsed().as_secs_f64(), r.as_ref().map_or_else(|e| format!("failed: {e}"), |v| format!("{} videos", v.len()))));
             let _ = tx.send(Msg::FeedMore(page, gen, Ok((Vec::new(), token)), true));
             let _ = tx.send(Msg::Feed(page, gen, r));
             ctx.request_repaint();
@@ -7137,6 +7157,7 @@ impl App {
 
     /// After signing in or out, everything needs reloading.
     fn reset_feeds(&mut self, ctx: &egui::Context) {
+        self.home_cached = false; // that list was the other account's
         self.game_feeds.clear();
         self.gaming_chips.clear();
         self.live_feeds.clear();
@@ -8736,6 +8757,44 @@ impl App {
                 self.open_channel(&v.channel_url, &v.channel, ctx);
             }
             None => {}
+        }
+    }
+
+    /// A video player holds a few hundred MB: close one that hasn't been used for 3 minutes.
+    /// (Opening it again later takes about a third of a second.)
+    fn free_idle_players(&mut self, ctx: &egui::Context) {
+        // Hidden test option: RUSTYTUBE_IDLE_SECS=10 (instead of 3 minutes).
+        let idle: f64 = std::env::var("RUSTYTUBE_IDLE_SECS").ok().and_then(|x| x.parse().ok()).unwrap_or(180.0);
+        let now = ctx.input(|i| i.time);
+        if self.hp.is_some() && self.hp_id.is_empty() {
+            if self.hp_idle_at == 0.0 {
+                self.hp_idle_at = now;
+                ctx.request_repaint_after(Duration::from_secs_f64(idle + 1.0));
+            } else if now - self.hp_idle_at > idle {
+                if let Some(p) = self.hp.take() {
+                    p.destroy();
+                    plog("preview player closed (not used for 3 minutes)");
+                }
+                self.hp_idle_at = 0.0;
+            }
+        } else {
+            self.hp_idle_at = 0.0;
+        }
+        let unused = self.now_playing.is_none() && self.pending_play.is_none() && self.pip.is_none() && !self.fullscreen;
+        if self.player.is_some() && unused {
+            if self.player_idle_at == 0.0 {
+                self.player_idle_at = now;
+                ctx.request_repaint_after(Duration::from_secs_f64(idle + 1.0));
+            } else if now - self.player_idle_at > idle {
+                *self.remote.lock().unwrap() = None; // the tray mustn't reach a player that's gone
+                if let Some(p) = self.player.take() {
+                    p.destroy();
+                    plog("player closed (not used for 3 minutes)");
+                }
+                self.player_idle_at = 0.0;
+            }
+        } else {
+            self.player_idle_at = 0.0;
         }
     }
 
@@ -12592,7 +12651,27 @@ impl eframe::App for App {
                             Page::Subs => list.into_iter().filter(|v| !is_blocked(&v.channel_url, &v.channel)).collect(),
                             _ => list,
                         });
-                        self.feeds.get_mut(&page).unwrap().set(r);
+                        if page == Page::Home {
+                            if let Ok(list) = &r {
+                                save_for_you_cache(&self.config, list);
+                            }
+                        }
+                        let feed = self.feeds.get_mut(&page).unwrap();
+                        match r {
+                            // You're already looking at last time's list: don't move it under you, add the new ones after it.
+                            Ok(list) if page == Page::Home && self.home_cached && self.home_touched => {
+                                let seen: HashSet<String> = feed.videos.iter().map(|v| v.id.clone()).collect();
+                                feed.videos.extend(list.into_iter().filter(|v| !seen.contains(&v.id)));
+                                feed.loading = false;
+                                feed.error = None;
+                            }
+                            // Couldn't load: keep showing last time's list.
+                            Err(_) if page == Page::Home && self.home_cached => feed.loading = false,
+                            r => feed.set(r),
+                        }
+                        if page == Page::Home {
+                            self.home_cached = false;
+                        }
                     }
                 }
                 Msg::Account(file, r) => self.account_checked(file, r),
@@ -13253,20 +13332,28 @@ impl eframe::App for App {
             got
         });
         let scrolling = ctx.input(|i| i.raw_scroll_delta != Vec2::ZERO || i.smooth_scroll_delta != Vec2::ZERO);
+        if self.home_cached && self.page == Page::Home && (scrolling || hovered.is_some()) {
+            self.home_touched = true;
+        }
         self.hover_preview(frame, hovered.clone(), scrolling, ctx);
+        self.free_idle_players(ctx);
         // Videos on screen: get their streams ready in the background, so pointing at one plays it quickly.
         let on_screen = ctx.data_mut(|d| d.remove_temp::<Vec<String>>(egui::Id::new("on_screen"))).unwrap_or_default();
         if scrolling {
             self.scrolled_at = now;
         }
         let focused = ctx.input(|i| i.focused);
-        if !on_screen.is_empty() && focused && now - self.scrolled_at > 1.5 && now - self.bg_at > 1.0 && !self.config.hover_preview_off && !self.audio_only {
+        // Not while a video plays (it would take CPU and memory from it).
+        let watching = self.now_playing.is_some() && self.player.as_ref().is_some_and(|p| p.get_flag("pause") == Some(false));
+        // Nor while the page is still loading (last time's For You is about to be replaced).
+        let watching = watching || self.feeds.get(&self.page).is_some_and(|f| f.loading);
+        if !on_screen.is_empty() && focused && !watching && now - self.scrolled_at > 1.5 && now - self.bg_at > 1.0 && !self.config.hover_preview_off && !self.audio_only {
             self.bg_at = now;
             let testing = std::env::var_os("RUSTYTUBE_MUTE").is_some() && std::env::var_os("RUSTYTUBE_TEST_COOKIES").is_none();
             let cookies = if testing { None } else { self.config.current().map(|a| a.cookie_file.clone()) };
             let mut ids = on_screen;
             ids.dedup();
-            ids.truncate(12);
+            ids.truncate(4); // the first few on screen: the ones you're most likely to point at
             self.streams.background(&ids, &video_format(self.config.quality), cookies);
         }
         match hovered {
@@ -14271,6 +14358,41 @@ struct StreamJobs {
     busy: HashSet<String>, // being looked up right now
 }
 
+/// Last time's For You (saved so it shows at once next time).
+#[derive(Serialize, Deserialize)]
+struct ForYouCache {
+    account: String, // whose it is ("" = signed out)
+    saved: u64,
+    videos: Vec<Video>,
+}
+
+fn for_you_cache_path() -> PathBuf {
+    os::cache_base().join("rustytube").join("for-you.json")
+}
+
+fn load_for_you_cache(config: &Config) -> Option<Vec<Video>> {
+    let c: ForYouCache = serde_json::from_slice(&std::fs::read(for_you_cache_path()).ok()?).ok()?;
+    let account = config.current().map(|a| a.cookie_file.clone()).unwrap_or_default();
+    // A day old at most, and only the same account's.
+    (c.account == account && seconds_now().saturating_sub(c.saved) < 24 * 3600).then_some(c.videos)
+}
+
+fn save_for_you_cache(config: &Config, videos: &[Video]) {
+    let c = ForYouCache {
+        account: config.current().map(|a| a.cookie_file.clone()).unwrap_or_default(),
+        saved: seconds_now(),
+        videos: videos.iter().take(60).cloned().collect(),
+    };
+    if let Ok(json) = serde_json::to_vec(&c) {
+        let path = for_you_cache_path();
+        let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
+    }
+}
+
 /// A short note in preview.log (in RustyTube's data folder), to see later why a preview was slow.
 /// It only holds video ids and timings, and is restarted when it gets big.
 fn plog(msg: &str) {
@@ -14289,7 +14411,7 @@ fn plog(msg: &str) {
     }
 }
 
-/// Looks up streams in the background, three at a time: one helper only ever does the video you point at,
+/// Looks up streams in the background, two at a time: one helper only ever does the video you point at,
 /// so it never waits behind the videos on screen.
 #[derive(Clone)]
 struct Streams {
@@ -14300,7 +14422,8 @@ struct Streams {
 impl Streams {
     fn new() -> Self {
         let s = Streams { found: Arc::new(Mutex::new(HashMap::new())), jobs: Arc::new((Mutex::new(StreamJobs::default()), std::sync::Condvar::new())) };
-        for worker in 0..3 {
+        // Each lookup runs yt-dlp, which takes about 1.5 s of CPU and briefly ~350 MB: two at a time at most.
+        for worker in 0..2 {
             let me = s.clone();
             thread::spawn(move || loop {
                 let (job, urgent) = {

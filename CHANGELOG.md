@@ -10,6 +10,10 @@
   in everyone's theme picker.
 - **Desktop shortcut** button in Settings (Linux and Windows).
 - **Windows installer** (Start menu, optional desktop shortcut, uninstaller, no admin needed).
+- **Faster and lighter:** For You shows instantly at start (last time's list, then the new
+  videos); playing a video uses about a quarter less CPU (the window was drawn twice per video
+  frame); fewer background stream lookups (lower memory peaks); unused video players are closed
+  after 3 minutes to give memory back; a video that stops early is loaded again from the same spot.
 - **Automatic updates:** RustyTube checks GitHub once a day and updates itself the way it was
   installed (Windows installer or zip, portable Linux, pacman, apt, dnf or zypper). Choose
   *Update by itself*, *Ask me first* or *Don't check* in Settings. Downloads are checked against
