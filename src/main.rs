@@ -6365,6 +6365,10 @@ struct App {
     live_feeds: HashMap<String, GameFeed>,
     ytdlp: Option<Result<YtDlpInfo, String>>,
     upd: Upd,
+    /// A video that stopped before its end: (video id, reloads so far, when the last one was).
+    revive: Option<(String, u32, f64)>,
+    /// Reloading a video that stopped early: don't count it again or treat it as having ended.
+    reviving_until: f64,
     upd_kind: update::Kind,
     upd_banner: bool,
     upd_notes: bool,
@@ -6525,6 +6529,8 @@ impl App {
             ytdlp: None,
             ytdlp_checking: false,
             upd: Upd::Idle,
+            revive: None,
+            reviving_until: 0.0,
             upd_kind: update::Kind::detect(),
             upd_banner: false,
             upd_notes: false,
@@ -7288,9 +7294,11 @@ impl App {
         };
         p.set("volume", &format!("{:.0}", self.config.volume.unwrap_or(100.0)));
         *self.remote.lock().unwrap() = Some(p.remote());
-        *self.stats.videos.entry(today()).or_insert(0) += 1;
-        // Start where you left off last time (or where a chapter link asked).
         let now = self.egui_ctx.input(|i| i.time);
+        if now >= self.reviving_until {
+            *self.stats.videos.entry(today()).or_insert(0) += 1;
+        }
+        // Start where you left off last time (or where a chapter link asked).
         let asked = self.next_start.take();
         let resume = if v.short { None } else { self.positions.get(&v.id).and_then(resume_from) };
         let start = asked.or(resume);
@@ -7310,6 +7318,10 @@ impl App {
             let testing = std::env::var_os("RUSTYTUBE_MUTE").is_some(); // tests don't touch your YouTube history
             p.set("ytdl-raw-options", if testing { "" } else { &cookies });
         }
+        // Hidden test option: RUSTYTUBE_TEST_STOP=SECONDS makes the first play of a video stop there, like a
+        // dropped connection (to test that it's loaded again from the same spot).
+        let stop_at = std::env::var("RUSTYTUBE_TEST_STOP").ok().filter(|_| now >= self.reviving_until);
+        p.set("end", stop_at.as_deref().unwrap_or("none"));
         // Shorts loop like on YouTube, except in a playlist, which moves on to the next video.
         p.set("loop-file", if v.short && self.queue_name.is_none() { "inf" } else { "no" });
         if std::env::var_os("RUSTYTUBE_MUTE").is_some() {
@@ -13362,8 +13374,36 @@ impl eframe::App for App {
             self.pip_test_back = 0.0;
             self.set_pip(false, ctx);
         }
+        // A video that "ends" long before its real end lost its connection (or its YouTube link stopped
+        // working): load it again with a fresh link and carry on from the same spot, instead of moving on.
+        if let (Some(p), Some(v)) = (self.player.as_ref(), self.now_playing.clone()) {
+            let (t, dur) = (p.get_f64("time-pos").unwrap_or(0.0), p.get_f64("duration").unwrap_or(0.0));
+            let early = p.get_flag("eof-reached") == Some(true) && dur > 30.0 && t > 1.0 && t < dur - 15.0;
+            if early && v.file.is_empty() && !v.live && now >= self.reviving_until {
+                let tries = match &self.revive {
+                    Some((id, n, at)) if *id == v.id && now - at < 600.0 => n + 1,
+                    _ => 1,
+                };
+                if tries <= 3 {
+                    plog(&format!("{} stopped at {t:.0}/{dur:.0} s: reloading (try {tries})", v.id));
+                    self.revive = Some((v.id.clone(), tries, now));
+                    self.reviving_until = now + 30.0;
+                    for format in ["bestaudio/best".to_string(), video_format(self.config.quality)] {
+                        self.streams.forget(&format!("{}|{format}", v.id));
+                    }
+                    self.next_start = Some((t - 2.0).max(0.0));
+                    self.pending_play = Some(v.clone());
+                    self.snack = Some(("The video stopped loading, so it's being loaded again from the same spot…".into(), now));
+                    ctx.request_repaint();
+                } else if tries == 4 {
+                    self.revive = Some((v.id.clone(), tries, now));
+                    self.snack = Some(("This video keeps stopping. Check your internet, or try again in a while.".into(), now));
+                }
+            }
+        }
+        let reviving = now < self.reviving_until;
         // Playlists: when a video ends, play the next one.
-        if let (Some(name), Some(p), Some(v)) = (self.queue_name.clone(), self.player.as_ref(), self.now_playing.clone()) {
+        if let (Some(name), Some(p), Some(v), false) = (self.queue_name.clone(), self.player.as_ref(), self.now_playing.clone(), reviving) {
             if p.get_flag("eof-reached") == Some(true) {
                 if self.auto_done.as_deref() != Some(v.id.as_str()) && self.queue.get(self.queue_pos).is_some_and(|q| q.id == v.id) {
                     self.auto_done = Some(v.id.clone());
@@ -13382,7 +13422,7 @@ impl eframe::App for App {
             }
         }
         // Autoplay: when a video ends (and there's no playlist), count down and play what YouTube suggests next.
-        if self.queue_name.is_none() {
+        if self.queue_name.is_none() && !reviving {
             if let (Some(p), Some(v)) = (self.player.as_ref(), self.now_playing.clone()) {
                 let at_end = p.get_flag("eof-reached") == Some(true);
                 if at_end && !v.short && v.file.is_empty() && !self.config.autoplay_off && self.autoplay.is_none() && self.auto_done.as_deref() != Some(v.id.as_str()) {

@@ -273,6 +273,8 @@ impl Player {
                 // Keep less video in memory than mpv's default.
                 ("demuxer-max-bytes", "48MiB"),
                 ("demuxer-max-back-bytes", "16MiB"),
+                // If the connection drops for a moment, reconnect instead of treating it as the end of the video.
+                ("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"),
                 // Subtitles a bit higher, clear of the player's control bar.
                 ("sub-margin-y", "64"),
                 ("sub-font-size", "40"),

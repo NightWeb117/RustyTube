@@ -419,10 +419,16 @@ pub fn install(kind: &Kind, file: &std::path::Path, relaunch: bool) -> Result<Af
             let unpack = update_dir().join("unpacked");
             let _ = std::fs::remove_dir_all(&unpack);
             let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
-            let ok = Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command"])
-                .arg(format!("Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force", q(file), q(&unpack)))
+            // Windows' own tar (in Windows since 2018) unpacks zips, without needing PowerShell's add-ons.
+            std::fs::create_dir_all(&unpack).map_err(|e| e.to_string())?;
+            let tar = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\tar.exe");
+            let ok = Command::new(tar)
+                .arg("-xf")
+                .arg(file)
+                .arg("-C")
+                .arg(&unpack)
                 .creation_flags(0x0800_0000)
+                .stdin(Stdio::null())
                 .status()
                 .is_ok_and(|s| s.success());
             let src = std::fs::read_dir(&unpack).ok().and_then(|mut d| d.find_map(|e| e.ok().map(|e| e.path()).filter(|p| p.join("rustytube.exe").exists())));
@@ -445,6 +451,7 @@ pub fn install(kind: &Kind, file: &std::path::Path, relaunch: bool) -> Result<Af
             std::fs::write(&ps1, script).map_err(|e| e.to_string())?;
             let mut c = Command::new("powershell");
             c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"]).arg(&ps1);
+            c.env_remove("PSModulePath"); // use Windows PowerShell's own add-ons (not PowerShell 7's, if that started us)
             os::spawn_detached(c).map_err(|e| format!("Couldn't start the update: {e}"))?;
             Ok(After::Quit)
         }
