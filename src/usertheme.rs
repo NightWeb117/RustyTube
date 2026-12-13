@@ -795,7 +795,8 @@ pub fn save(file: &ThemeFile, old: Option<&std::path::Path>, pictures: &std::pat
     }
     std::fs::write(&path, f.to_json()).map_err(|e| e.to_string())?;
     remove_pictures(&dir, &stem, &kept);
-    if let Some(o) = old.filter(|o| *o != path) {
+    // Only ever remove your own old file (never a downloaded Community theme).
+    if let Some(o) = old.filter(|o| *o != path && o.parent() == Some(dir.as_path())) {
         let _ = std::fs::remove_file(o);
         if let Some(s) = o.file_stem() {
             remove_pictures(&dir, &s.to_string_lossy(), &[]);

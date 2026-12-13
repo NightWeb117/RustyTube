@@ -47,6 +47,7 @@
 |---|---|
 | ![Watching a video](docs/screenshots/watch.jpg) | ![Theme picker](docs/screenshots/themes.jpg) |
 | ![Gaming page with the Digital Rain theme](docs/screenshots/gaming.jpg) | ![Live page with the Ocean Deep theme](docs/screenshots/live.jpg) |
+| ![The theme creator with the Night City theme](docs/screenshots/theme-creator.jpg) | |
 
 ## Download
 

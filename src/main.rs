@@ -6602,7 +6602,7 @@ impl App {
         // Hidden test option: RUSTYTUBE_THEME_EDITOR=1 opens the theme creator.
         if std::env::var_os("RUSTYTUBE_THEME_EDITOR").is_some() {
             let current = if app.config.theme.is_empty() { "Dark".to_string() } else { app.config.theme.clone() };
-            let mut ed = ThemeEditor::new(usertheme::get(&current), &current);
+            let mut ed = ThemeEditor::new(usertheme::get(&current).filter(|t| !t.community()), &current);
             // RUSTYTUBE_THEME_EDITOR=logo / background / shape / name opens that tab.
             ed.tab = match std::env::var("RUSTYTUBE_THEME_EDITOR").as_deref() {
                 Ok("logo") => EditorTab::Logo,
