@@ -1240,6 +1240,35 @@ fn local_gaming(page: u32, games: &[(String, String)]) -> Result<Vec<Video>, Str
 }
 
 /// Kinds of live stream on the Live page: (chip, what to search for).
+/// The Movies page's chips: (name, what to search for).
+const MOVIE_KINDS: &[(&str, &str)] = &[
+    ("Popular", "full movie"),
+    ("Action", "action full movie"),
+    ("Comedy", "comedy full movie"),
+    ("Horror", "horror full movie"),
+    ("Thriller", "thriller full movie"),
+    ("Sci-Fi", "sci-fi full movie"),
+    ("Drama", "drama full movie"),
+    ("Romance", "romance full movie"),
+    ("Family", "family full movie"),
+    ("Animation", "animated full movie"),
+    ("Christmas", "christmas full movie"),
+    ("Crime", "crime full movie"),
+    ("Mystery", "mystery full movie"),
+    ("Fantasy", "fantasy full movie"),
+    ("War", "war full movie"),
+    ("Western", "western full movie"),
+    ("Classics", "classic full movie black and white"),
+    ("Documentaries", "full documentary"),
+];
+
+/// Full movies on YouTube: a search for long videos (over 20 minutes), keeping those of 45 minutes or more
+/// (which leaves out trailers and clips).
+fn movie_search(q: &str, n: u32) -> Result<Vec<Video>, String> {
+    let url = format!("https://www.youtube.com/results?search_query={}&sp=EgQQARgC", url_encode(q));
+    fetch(&src(url, n)).map(|l| l.into_iter().filter(|v| !v.live && !v.short && v.duration.is_some_and(|d| d >= 45 * 60)).collect())
+}
+
 const LIVE_KINDS: &[(&str, &str)] = &[
     ("Gaming", "gaming"),
     ("Music", "music"),
@@ -5186,6 +5215,31 @@ struct Stats {
     videos: HashMap<i64, u32>, // day number -> videos started
     #[serde(default)]
     channels: HashMap<String, f64>, // channel -> seconds watched
+    #[serde(default)]
+    shorts: HashMap<i64, u32>, // day number -> shorts watched (the doom scroll counter)
+    #[serde(default)]
+    shorts_secs: HashMap<i64, f64>, // day number -> seconds spent on shorts
+}
+
+/// A line about your scrolling: each short is about one phone screen (15 cm) of thumb travel.
+fn doom_line(today: u32, all: u32, week_secs: f64) -> String {
+    if all == 0 {
+        return "No shorts yet. Every short you watch counts here.".into();
+    }
+    let metres = all as f64 * 0.15;
+    let far = if metres >= 1000.0 {
+        format!("{:.1} km", metres / 1000.0)
+    } else {
+        format!("{metres:.0} m")
+    };
+    let like = [(8848.0, "Mount Everest"), (828.0, "the Burj Khalifa"), (330.0, "the Eiffel Tower"), (93.0, "the Statue of Liberty"), (11.0, "a house")]
+        .iter()
+        .find(|(h, _)| metres >= *h)
+        .map(|(h, name)| format!(" That's {:.1}× the height of {name}.", metres / h).replace(".0×", "×"))
+        .unwrap_or_default();
+    let pace = if today > 0 { format!(" {today} today.") } else { String::new() };
+    let week = if week_secs >= 60.0 { format!(" {} on Shorts in the last 7 days.", fmt_watch(week_secs)) } else { String::new() };
+    format!("You've scrolled past about {far} of shorts.{like}{pace}{week}")
 }
 
 fn stats_path() -> PathBuf {
@@ -6149,6 +6203,7 @@ enum Page {
     Downloads,
     Offline,
     Stats,
+    Movies,
 }
 
 const ALL_PAGES: [Page; 10] = [Page::Home, Page::Shorts, Page::Gaming, Page::Live, Page::Subs, Page::Liked, Page::Later, Page::History, Page::Search, Page::Playlists];
@@ -6219,6 +6274,7 @@ enum Msg {
     GamingChips(Vec<String>),
     LiveFollowing(Vec<String>),
     LiveVideos(String, u32, Result<Vec<Video>, String>), // chip, how many asked for, streams
+    MovieVideos(String, u32, Result<Vec<Video>, String>), // chip, how many asked for, movies
     GameVideos(String, u32, Result<Vec<Video>, String>), // game, how many asked for, videos
     /// More For You (page, generation, (videos, next page key), true = only the first page's key).
     FeedMore(Page, u64, Result<(Vec<Video>, Option<String>), String>, bool),
@@ -6363,6 +6419,8 @@ struct App {
     live_following: Vec<String>,              // live videos from channels you subscribe to
     live_cat: Option<String>,                 // the chip picked ("For you" = None)
     live_feeds: HashMap<String, GameFeed>,
+    movie_cat: String, // the Movies chip picked
+    movie_feeds: HashMap<String, GameFeed>,
     ytdlp: Option<Result<YtDlpInfo, String>>,
     upd: Upd,
     /// When the preview player / the main player last went unused (0 = in use or not there).
@@ -6532,6 +6590,8 @@ impl App {
             live_following: Vec::new(),
             live_cat: std::env::var("RUSTYTUBE_LIVE").ok(), // hidden test option
             live_feeds: HashMap::new(),
+            movie_cat: std::env::var("RUSTYTUBE_MOVIES").unwrap_or_else(|_| "Popular".into()), // hidden test option
+            movie_feeds: HashMap::new(),
             ytdlp: None,
             ytdlp_checking: false,
             upd: Upd::Idle,
@@ -6695,6 +6755,8 @@ impl App {
             Ok("subs") => app.page = Page::Subs,
             Ok("gaming") => app.page = Page::Gaming,
             Ok("live") => app.page = Page::Live,
+            Ok("movies") => app.page = Page::Movies,
+            Ok("shorts") => app.page = Page::Shorts,
             Ok("history") => app.page = Page::History,
             _ => {}
         }
@@ -6772,7 +6834,7 @@ impl App {
 
     /// Start loading a page in the background.
     fn load(&mut self, page: Page, ctx: &egui::Context) {
-        if matches!(page, Page::Watch | Page::Channel | Page::Playlist | Page::Downloads | Page::Offline | Page::Stats) {
+        if matches!(page, Page::Watch | Page::Channel | Page::Playlist | Page::Downloads | Page::Offline | Page::Stats | Page::Movies) {
             return;
         }
         let gen = {
@@ -6846,7 +6908,7 @@ impl App {
                 Page::Liked => fetch(&src(":ytfav".into(), 60)),
                 Page::Later => fetch(&src(":ytwatchlater".into(), 60)),
                 Page::History => fetch(&src(":ythis".into(), 60)),
-                Page::Watch | Page::Channel | Page::Playlist | Page::Playlists | Page::Downloads | Page::Offline | Page::Stats => return,
+                Page::Watch | Page::Channel | Page::Playlist | Page::Playlists | Page::Downloads | Page::Offline | Page::Stats | Page::Movies => return,
             };
             plog(&format!("page {page:?} loaded in {:.1} s ({})", t0.elapsed().as_secs_f64(), r.as_ref().map_or_else(|e| format!("failed: {e}"), |v| format!("{} videos", v.len()))));
             let _ = tx.send(Msg::FeedMore(page, gen, Ok((Vec::new(), token)), true));
@@ -7126,6 +7188,79 @@ impl App {
         Some(f.videos.clone())
     }
 
+    /// Ask YouTube for `n` movies of one kind (a chip on the Movies page).
+    fn load_movies(&mut self, name: &str, n: u32, ctx: &egui::Context) {
+        let query = MOVIE_KINDS.iter().find(|(k, _)| *k == name).map_or(format!("{} full movie", name.to_lowercase()), |(_, q)| q.to_string());
+        let f = self.movie_feeds.entry(name.to_string()).or_default();
+        f.loading = true;
+        f.n = n;
+        f.error = None;
+        let (tx, c, name) = (self.tx.clone(), ctx.clone(), name.to_string());
+        thread::spawn(move || {
+            let t0 = std::time::Instant::now();
+            let r = movie_search(&query, n);
+            plog(&format!("movies {name} loaded in {:.1} s ({} found)", t0.elapsed().as_secs_f64(), r.as_ref().map_or(0, |l| l.len())));
+            let _ = tx.send(Msg::MovieVideos(name, n, r));
+            c.request_repaint();
+        });
+    }
+
+    /// The Movies page: a note, the chips, and the movies of the chip picked.
+    fn movies_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Vec<Video> {
+        ui.label(RichText::new("   Full movies that are free to watch on YouTube.").size(13.0).color(tc().sub))
+            .on_hover_text("Movies you rent or buy on YouTube are copy-protected, so RustyTube can't play them; these are uploaded free.");
+        ui.add_space(10.0);
+        let mut pick = None;
+        let row = egui::ScrollArea::horizontal().id_salt("movie_chips").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            wheel_sideways(ui);
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                ui.spacing_mut().item_spacing.x = 10.0;
+                for (name, _) in MOVIE_KINDS {
+                    if chip(ui, name, self.movie_cat == *name).clicked() {
+                        pick = Some(name.to_string());
+                    }
+                }
+                ui.add_space(6.0);
+            });
+        });
+        fade_row(ui, &row);
+        ui.add_space(14.0);
+        if let Some(p) = pick {
+            self.movie_cat = p;
+        }
+        let cat = self.movie_cat.clone();
+        if !self.movie_feeds.get(&cat).is_some_and(|f| f.loading || f.n > 0) {
+            self.load_movies(&cat, 40, ctx);
+        }
+        let f = &self.movie_feeds[&cat];
+        if f.videos.is_empty() {
+            ui.add_space(60.0);
+            ui.vertical_centered(|ui| {
+                if f.loading {
+                    ui.spinner();
+                    ui.label(RichText::new(format!("Finding {} movies…", if cat == "Popular" { "popular" } else { &cat })).color(tc().sub));
+                } else if let Some(e) = &f.error {
+                    ui.label(RichText::new(format!("⚠ {e}")).color(tc().error));
+                } else {
+                    ui.label(RichText::new("No movies found. Press Refresh to try again.").color(tc().sub));
+                }
+            });
+        }
+        f.videos.clone()
+    }
+
+    /// Scrolled near the end of a kind of movie: ask for more.
+    fn movie_more(&mut self, ctx: &egui::Context) {
+        let cat = self.movie_cat.clone();
+        let Some(f) = self.movie_feeds.get(&cat) else { return };
+        if f.loading || f.done || f.n >= 300 {
+            return;
+        }
+        let n = f.n + 40;
+        self.load_movies(&cat, n, ctx);
+    }
+
     /// Scrolled near the end of a kind of live stream: ask for more.
     fn live_more(&mut self, ctx: &egui::Context) {
         let Some(cat) = self.live_cat.clone().filter(|c| c != "Following") else { return };
@@ -7318,6 +7453,9 @@ impl App {
         let now = self.egui_ctx.input(|i| i.time);
         if now >= self.reviving_until {
             *self.stats.videos.entry(today()).or_insert(0) += 1;
+            if v.short {
+                *self.stats.shorts.entry(today()).or_insert(0) += 1;
+            }
         }
         // Start where you left off last time (or where a chapter link asked).
         let asked = self.next_start.take();
@@ -8424,6 +8562,35 @@ impl App {
             }
             ui.add_space(18.0);
 
+            // Doom scroll counter
+            ui.label(RichText::new("  📱 Doom scroll counter").size(17.0).strong().color(tc().text));
+            ui.add_space(6.0);
+            let shorts_from = |from: i64| -> u32 { st.shorts.iter().filter(|(d, _)| **d >= from).map(|(_, n)| n).sum() };
+            let (s_today, s_week, s_all) = (shorts_from(day), shorts_from(day - 6), shorts_from(i64::MIN));
+            let secs_today = st.shorts_secs.get(&day).copied().unwrap_or(0.0);
+            let secs_week: f64 = st.shorts_secs.iter().filter(|(d, _)| **d >= day - 6).map(|(_, s)| s).sum();
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                for (label, value) in [
+                    ("Shorts today", s_today.to_string()),
+                    ("This week", s_week.to_string()),
+                    ("All time", s_all.to_string()),
+                    ("Time on Shorts today", fmt_watch(secs_today)),
+                ] {
+                    egui::Frame::default().fill(tc().raised).corner_radius(rr(12)).inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_min_width(150.0);
+                            ui.label(RichText::new(label).size(13.0).color(tc().sub));
+                            ui.label(RichText::new(value).size(22.0).strong().color(tc().text));
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+            });
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("  {}", doom_line(s_today, s_all, secs_week))).color(tc().sub));
+            ui.add_space(18.0);
+
             // Top channels
             ui.label(RichText::new("  Channels you watch the most").size(17.0).strong().color(tc().text));
             ui.add_space(6.0);
@@ -8536,10 +8703,12 @@ impl App {
             self.live_behind = None;
         }
         // Once this video plays, quietly get the next one in the queue ready.
-        if pos.is_some_and(|t| t > 2.0) && self.queue_name.is_some() && self.next_ready_for.as_deref() != Some(v.id.as_str()) {
+        // Shorts: the next two, as soon as this one starts (you swipe on quickly).
+        let (ready_after, ahead) = if v.short { (0.3, 2) } else { (2.0, 1) };
+        if pos.is_some_and(|t| t > ready_after) && (self.queue_name.is_some() || v.short) && self.next_ready_for.as_deref() != Some(v.id.as_str()) {
             self.next_ready_for = Some(v.id.clone());
-            if let Some(next) = self.queue.get(self.queue_pos + 1).filter(|n| n.file.is_empty() && n.id != v.id) {
-                let id = next.id.clone();
+            let ids: Vec<String> = self.queue.iter().skip(self.queue_pos + 1).take(ahead).filter(|n| n.file.is_empty() && n.id != v.id).map(|n| n.id.clone()).collect();
+            for id in ids {
                 self.prefetch_stream(&id);
             }
         }
@@ -8578,6 +8747,9 @@ impl App {
             let dt = (now - self.stats_tick).clamp(0.0, 2.5);
             if self.stats_tick > 0.0 && dt > 0.0 {
                 *self.stats.days.entry(today()).or_insert(0.0) += dt;
+                if v.short {
+                    *self.stats.shorts_secs.entry(today()).or_insert(0.0) += dt;
+                }
                 if !v.channel.is_empty() {
                     *self.stats.channels.entry(v.channel.clone()).or_insert(0.0) += dt;
                 }
@@ -10599,11 +10771,43 @@ impl App {
                     }
                     // Shorts: up/down buttons beside the player.
                     if v.short {
+                        // The scroll wheel (or a two-finger swipe) over the short goes to the next or previous one.
+                        // Small touchpad steps add up; after a step, wait a moment so one flick moves one short.
+                        // (Not over the control bar at the bottom, where the wheel sets the volume.)
+                        let area = rect.with_max_x(rect.right() + 80.0);
+                        let on_controls = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.y > rect.bottom() - 60.0 && p.x < rect.right());
+                        if ui.rect_contains_pointer(area) && !on_controls {
+                            let dy = ui.input(|i| i.raw_scroll_delta.y);
+                            ui.input_mut(|i| {
+                                i.smooth_scroll_delta = Vec2::ZERO; // the page itself doesn't move
+                                i.raw_scroll_delta = Vec2::ZERO;
+                            });
+                            // (how far scrolled so far, when it last moved a short, when you last scrolled)
+                            let key = egui::Id::new("short_wheel");
+                            let (mut sum, mut stepped, mut wheeled) = ui.data(|d| d.get_temp::<(f32, f64, f64)>(key)).unwrap_or((0.0, 0.0, 0.0));
+                            if dy != 0.0 {
+                                if now - wheeled > 0.35 {
+                                    sum = 0.0; // a new flick
+                                }
+                                wheeled = now;
+                                if now - stepped > 0.45 {
+                                    sum += dy;
+                                    if sum <= -40.0 && has_next {
+                                        act = Some(Act::Short(1));
+                                        (sum, stepped) = (0.0, now);
+                                    } else if sum >= 40.0 && has_prev {
+                                        act = Some(Act::Short(-1));
+                                        (sum, stepped) = (0.0, now);
+                                    }
+                                }
+                                ui.data_mut(|d| d.insert_temp(key, (sum.clamp(-80.0, 80.0), stepped, wheeled)));
+                            }
+                        }
                         let x = rect.right() + 40.0;
                         for (dir, icon, enabled, y) in [(-1, "🔼", has_prev, rect.center().y - 30.0), (1, "🔽", has_next, rect.center().y + 30.0)] {
                             let r = Rect::from_center_size(egui::pos2(x, y), Vec2::splat(48.0));
                             let b = egui::Button::new(RichText::new(icon).size(22.0)).corner_radius(rr(24));
-                            let tip = if dir < 0 { "Previous short (↑ key)" } else { "Next short (↓ key)" };
+                            let tip = if dir < 0 { "Previous short (↑ key or scroll up)" } else { "Next short (↓ key or scroll down)" };
                             // Drawn in a separate child area so the page layout below isn't moved.
                             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
                             if child.put(r, b.sense(if enabled { Sense::click() } else { Sense::hover() })).on_hover_text(tip).clicked() && enabled {
@@ -12479,7 +12683,61 @@ fn feed_view(ui: &mut egui::Ui, feed: &Feed, thumbs: &mut Thumbs, now: f64, vert
     grid(ui, &feed.videos, thumbs, now, vertical)
 }
 
+/// Hidden test option: RUSTYTUBE_TEST_INPUT="SECS:click:X,Y;SECS:wheel:X,Y,DY;SECS:key:down" sends pretend
+/// clicks, wheel turns and keys to RustyTube itself (so tests don't move your real mouse).
+fn test_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    static STEPS: std::sync::OnceLock<Mutex<Vec<(f64, String)>>> = std::sync::OnceLock::new();
+    let steps = STEPS.get_or_init(|| {
+        // Keep the window drawing while steps are left (a repaint asked for here, between frames, is forgotten).
+        let c = ctx.clone();
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(100));
+            if STEPS.get().is_some_and(|s| s.lock().unwrap().is_empty()) {
+                break;
+            }
+            c.request_repaint();
+        });
+        let spec = std::env::var("RUSTYTUBE_TEST_INPUT").unwrap_or_default();
+        Mutex::new(spec.split(';').filter_map(|s| s.split_once(':').and_then(|(t, a)| Some((t.trim().parse().ok()?, a.trim().to_string())))).collect())
+    });
+    let mut steps = steps.lock().unwrap();
+    if steps.is_empty() {
+        return;
+    }
+    let now = raw.time.unwrap_or(0.0);
+    let Some(i) = steps.iter().position(|(t, _)| *t <= now) else { return };
+    let (_, what) = steps.remove(i);
+    let nums = |s: &str| -> Vec<f32> { s.split(',').filter_map(|n| n.trim().parse().ok()).collect() };
+    eprintln!("test input at {now:.1} s: {what}");
+    match what.split_once(':') {
+        Some(("click", xy)) => {
+            let v = nums(xy);
+            let pos = egui::pos2(v[0], v[1]);
+            raw.events.push(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            }
+        }
+        Some(("wheel", v)) => {
+            let v = nums(v);
+            raw.events.push(egui::Event::PointerMoved(egui::pos2(v[0], v[1])));
+            raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, v[2]), modifiers: Default::default() });
+        }
+        Some(("move", xy)) => {
+            let v = nums(xy);
+            raw.events.push(egui::Event::PointerMoved(egui::pos2(v[0], v[1])));
+        }
+        _ => {}
+    }
+}
+
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if std::env::var_os("RUSTYTUBE_TEST_INPUT").is_some() {
+            test_input(ctx, raw);
+        }
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // A downloaded update installs now that RustyTube is closing (Windows).
         if let Upd::OnExit(_, file) = &self.upd {
@@ -12600,6 +12858,26 @@ impl eframe::App for App {
                 }
                 Msg::GamingChips(c) => self.gaming_chips = c,
                 Msg::LiveFollowing(ids) => self.live_following = ids,
+                Msg::MovieVideos(name, n, r) => {
+                    let hidden: Vec<bool> = match &r {
+                        Ok(list) => list.iter().map(|v| self.config.is_hidden(v)).collect(),
+                        Err(_) => Vec::new(),
+                    };
+                    if let Some(f) = self.movie_feeds.get_mut(&name).filter(|f| f.n == n) {
+                        f.loading = false;
+                        match r {
+                            Ok(list) => {
+                                let before = f.videos.len();
+                                f.videos = list.into_iter().zip(hidden).filter(|(_, h)| !h).map(|(v, _)| v).collect();
+                                f.done = f.videos.len() <= before;
+                            }
+                            Err(e) => {
+                                f.error = Some(e);
+                                f.done = true;
+                            }
+                        }
+                    }
+                }
                 Msg::LiveVideos(name, n, r) => {
                     let hidden: Vec<bool> = match &r {
                         Ok(list) => list.iter().map(|v| self.config.is_hidden(v)).collect(),
@@ -13819,7 +14097,7 @@ impl eframe::App for App {
             .frame(egui::Frame::default().fill(tc().panel).inner_margin(Margin::symmetric(12, 8)))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                let mut items = vec![(Page::Home, "🏠   For You"), (Page::Shorts, "⚡   Shorts"), (Page::Gaming, "🎮   Gaming"), (Page::Live, "🔴   Live")];
+                let mut items = vec![(Page::Home, "🏠   For You"), (Page::Shorts, "⚡   Shorts"), (Page::Gaming, "🎮   Gaming"), (Page::Live, "🔴   Live"), (Page::Movies, "🎬   Movies")];
                 if signed {
                     items.push((Page::Subs, "📺   Subscriptions"));
                 }
@@ -13872,11 +14150,11 @@ impl eframe::App for App {
         // Load a page the first time you open it. (Shorts waits for For You, which it uses.)
         let page = self.page;
         let local_history = page == Page::History && !signed;
-        let needs_load = !matches!(page, Page::Watch | Page::Channel | Page::Playlist | Page::Downloads | Page::Offline | Page::Stats) && {
+        let needs_load = !matches!(page, Page::Watch | Page::Channel | Page::Playlist | Page::Downloads | Page::Offline | Page::Stats | Page::Movies) && {
             let f = &self.feeds[&page];
             !f.loaded && !f.loading && page != Page::Search && !local_history
         };
-        if needs_load && !(page == Page::Shorts && self.feeds[&Page::Home].loading) {
+        if needs_load && !(page == Page::Shorts && self.feeds[&Page::Home].loading && self.feeds[&Page::Home].videos.is_empty()) {
             self.load(page, ctx);
         }
 
@@ -13910,6 +14188,7 @@ impl eframe::App for App {
                 Page::Gaming => self.load_more(Page::Gaming, ctx),
                 Page::Live if self.live_cat.as_deref() == Some("Following") => {}
                 Page::Live if self.live_cat.is_some() => self.live_more(ctx),
+                Page::Movies => self.movie_more(ctx),
                 Page::Live => self.load_more(Page::Live, ctx),
                 _ => {}
             }
@@ -13920,6 +14199,7 @@ impl eframe::App for App {
                 Some(g) => self.game_feeds.get(g).is_some_and(|f| f.loading && !f.videos.is_empty()),
                 None => self.feeds[&Page::Gaming].more_loading,
             },
+            Page::Movies => self.movie_feeds.get(&self.movie_cat).is_some_and(|f| f.loading && !f.videos.is_empty()),
             Page::Live => match &self.live_cat {
                 Some(c) => self.live_feeds.get(c).is_some_and(|f| f.loading && !f.videos.is_empty()),
                 None => self.feeds[&Page::Live].more_loading,
@@ -14022,6 +14302,7 @@ impl eframe::App for App {
                     Page::Shorts => ("Shorts", Some("⟳ Refresh")),
                     Page::Gaming => ("Gaming", Some("⟳ Refresh")),
                     Page::Live => ("Live", Some("⟳ Refresh")),
+                    Page::Movies => ("Movies", Some("⟳ Refresh")),
                     Page::Subs => ("Subscriptions", Some("⟳ Refresh")),
                     Page::Liked => ("Liked videos", Some("⟳ Refresh")),
                     Page::Later => ("Watch later", Some("⟳ Refresh")),
@@ -14041,6 +14322,9 @@ impl eframe::App for App {
                         }
                         if page == Page::Live {
                             self.live_feeds.clear(); // who's live changes all the time
+                        }
+                        if page == Page::Movies {
+                            self.movie_feeds.clear();
                         }
                         self.load(page, ctx);
                     }
@@ -14154,6 +14438,9 @@ impl eframe::App for App {
                 }
                 if page == Page::Live {
                     found = self.live_bar(ui, ctx);
+                }
+                if page == Page::Movies {
+                    found = Some(self.movies_bar(ui, ctx));
                 }
                 if page == Page::History {
                     ui.horizontal(|ui| {

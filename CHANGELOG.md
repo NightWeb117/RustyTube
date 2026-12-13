@@ -10,6 +10,13 @@
   in everyone's theme picker.
 - **Desktop shortcut** button in Settings (Linux and Windows).
 - **Windows installer** (Start menu, optional desktop shortcut, uninstaller, no admin needed).
+- **Movies tab:** full movies that are free on YouTube, in categories (Action, Comedy, Horror,
+  Sci-Fi, Family, Animation, Documentaries and more). More load as you scroll.
+- **Shorts:** scroll the mouse wheel (or swipe two fingers on a touchpad) over a short to go to the
+  next or previous one. The next two shorts are readied while you watch, so they start instantly,
+  and the Shorts page no longer waits for For You to load.
+- **Doom scroll counter** in Your stats: shorts watched today, this week and in all, time spent on
+  Shorts, and how far you've scrolled.
 - **Faster and lighter:** For You shows instantly at start (last time's list, then the new
   videos); playing a video uses about a quarter less CPU (the window was drawn twice per video
   frame); fewer background stream lookups (lower memory peaks); unused video players are closed

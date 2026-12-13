@@ -21,7 +21,7 @@
 
 ## Features
 
-- **Watch anything:** For You, Shorts, Gaming, Live, search, channels and playlists. Videos play in
+- **Watch anything:** For You, Shorts (scroll the wheel for the next one), Gaming, Live, Movies, search, channels and playlists. Videos play in
   [mpv](https://mpv.io), so playback is smooth and light on your computer.
 - **Your account (optional):** sign in once to see your subscriptions, likes, Watch later, history and
   playlists. RustyTube never sees your password.
