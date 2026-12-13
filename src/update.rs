@@ -435,12 +435,21 @@ pub fn install(kind: &Kind, file: &std::path::Path, relaunch: bool) -> Result<Af
             let Some(src) = src.filter(|_| ok) else { return Err("Couldn't unpack the new version.".into()) };
             // Once RustyTube (and its upload checker) has closed, copy the new files over the old ones.
             let exe = dir.join("rustytube.exe");
+            // Its log (update.log) is kept next to it, to see later what happened.
             let script = format!(
-                "$p={pid}; while (Get-Process -Id $p -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 300 }}\r\n\
+                "Start-Transcript -Path '{log}' -Force | Out-Null\r\n\
+                 $p={pid}; while (Get-Process -Id $p -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 300 }}\r\n\
                  Get-Process -Name rustytube -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq '{exe}' }} | Stop-Process -Force\r\n\
                  Start-Sleep -Milliseconds 500\r\n\
-                 Copy-Item -Path '{src}\\*' -Destination '{dir}' -Recurse -Force\r\n\
-                 {start}",
+                 $ok = $false\r\n\
+                 foreach ($try in 1..10) {{\r\n\
+                   try {{ Copy-Item -Path '{src}\\*' -Destination '{dir}' -Recurse -Force -ErrorAction Stop; $ok = $true; break }}\r\n\
+                   catch {{ \"Try $try`: $_\"; Start-Sleep -Seconds 1 }}\r\n\
+                 }}\r\n\
+                 if ($ok) {{ 'Updated.' }} else {{ 'The update could not copy the new files.' }}\r\n\
+                 {start}\r\n\
+                 Stop-Transcript | Out-Null\r\n",
+                log = q(&update_dir().join("update.log")),
                 pid = std::process::id(),
                 exe = q(&exe),
                 src = q(&src),

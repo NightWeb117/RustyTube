@@ -184,8 +184,11 @@ jobs:
           "Unzipped: $(Version $app)"
           Start-Process $app -ArgumentList '--update-now' -Wait -NoNewWindow -RedirectStandardOutput "$env:TEMP\u.txt"
           Get-Content "$env:TEMP\u.txt"
-          foreach ($i in 1..60) { Start-Sleep 2; if ((Version $app) -eq 'RustyTube 9.9.9') { break } }
+          # Give the copy a moment (checking the version runs rustytube.exe, which would be in the way).
+          Start-Sleep 15
+          foreach ($i in 1..30) { if ((Version $app) -eq 'RustyTube 9.9.9') { break }; Start-Sleep 4 }
           $v = Version $app
+          "--- update.log:"; Get-Content "$env:LOCALAPPDATA\rustytube\update\update.log" -ErrorAction SilentlyContinue
           if ($v -ne 'RustyTube 9.9.9') { throw "still $v" }
           if (-not (Test-Path (Join-Path (Split-Path $app) 'tools\yt-dlp.exe'))) { throw "tools missing after the update" }
           "Zip update: $v ✔"
