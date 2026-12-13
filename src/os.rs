@@ -539,3 +539,47 @@ pub fn make_desktop_shortcut(exe: &std::path::Path, icon: Option<&std::path::Pat
 pub fn remove_desktop_shortcut() {
     let _ = std::fs::remove_file(desktop_shortcut_path());
 }
+
+/// Ask for a picture file (PNG, JPEG or WebP) with the system's file chooser. Blocks until
+/// you pick one or cancel, so call it from a background thread.
+pub fn pick_picture() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let out = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-STA",
+            "-Command",
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8;Add-Type -AssemblyName System.Windows.Forms;\
+             $d=New-Object System.Windows.Forms.OpenFileDialog;$d.Title='Choose a picture';\
+             $d.Filter='Pictures|*.png;*.jpg;*.jpeg;*.webp';if($d.ShowDialog() -eq 'OK'){[Console]::Out.Write($d.FileName)}",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok();
+    #[cfg(not(windows))]
+    let out = {
+        // KDE's chooser first, then GNOME's (zenity).
+        let pictures = user_dir("PICTURES", "Pictures");
+        Command::new("kdialog")
+            .args(["--title", "Choose a picture", "--getopenfilename"])
+            .arg(&pictures)
+            .arg("image/png image/jpeg image/webp")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.code().is_some_and(|c| c <= 1)) // 1 = cancelled, which counts as an answer
+            .or_else(|| {
+                Command::new("zenity")
+                    .args(["--file-selection", "--title=Choose a picture", "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP"])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                    .ok()
+            })
+    };
+    let path = String::from_utf8_lossy(&out?.stdout).trim().to_string();
+    if path.is_empty() { None } else { Some(PathBuf::from(path)) }
+}

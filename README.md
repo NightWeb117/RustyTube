@@ -38,8 +38,9 @@
 - **Your stats:** how much you watch, and what.
 - **Themes:** Linux desktop color schemes plus animated themes (Synthwave, Digital Rain,
   Ocean Deep, Lava Lamp, Thunderstorm and more).
-- **Make your own theme** in the theme creator and **share it** with everyone; themes other people
-  made show up under **Community** (see [themes/](themes/README.md)).
+- **Make your own theme** in the theme creator (colors, background picture, your own logo and more)
+  and **share it** with everyone; themes other people made show up under **Community**
+  (see [themes/](themes/README.md)).
 - **Tray icon:** keep music playing with the window closed.
 
 | | |
@@ -125,9 +126,10 @@ Releases are built automatically by GitHub Actions when a version tag (like `v0.
 
 ## Themes
 
-Click **🎨** at the top to pick a theme. To make your own, click **+ Create a theme**: pick your
-colors and see the whole app change as you go. **🌐 Share** sends your theme to this repository
-(GitHub fills everything in for you), and once it's approved everyone can pick it under
+Click **🎨** at the top to pick a theme. To make your own, click **+ Create a theme** and change
+colors, the background (gradient, moving, or your own picture), the logo (recolor it, use your own
+picture, change the words beside it), corner roundness and size, while the whole app updates as you go.
+**🌐 Share** sends your theme to this repository, and once it's approved everyone can pick it under
 **Community**. See [themes/README.md](themes/README.md) for details.
 
 ## Privacy

@@ -64,6 +64,10 @@ thread_local! {
     static PAL: std::cell::Cell<Palette> = const { std::cell::Cell::new(DARK) };
     /// The classic theme: nearly square corners and blue video titles, like YouTube's early years.
     static CLASSIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Corner roundness from the theme (1 = normal, 0 = square, 2 = very round).
+    static CORNERS: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+    /// The colour of video titles, if the theme picks one.
+    static TITLES: std::cell::Cell<Option<Color32>> = const { std::cell::Cell::new(None) };
 }
 
 fn classic() -> bool {
@@ -72,12 +76,24 @@ fn classic() -> bool {
 
 /// Rounded corners (nearly square in the classic theme).
 fn rr(n: u8) -> CornerRadius {
-    CornerRadius::same(if classic() { n.min(3) } else { n })
+    CornerRadius::same(corner(n))
 }
 
 fn rr4(nw: u8, ne: u8, sw: u8, se: u8) -> CornerRadius {
-    let c = |n: u8| if classic() { n.min(3) } else { n };
-    CornerRadius { nw: c(nw), ne: c(ne), sw: c(sw), se: c(se) }
+    CornerRadius { nw: corner(nw), ne: corner(ne), sw: corner(sw), se: corner(se) }
+}
+
+fn corner(n: u8) -> u8 {
+    if classic() {
+        return n.min(3);
+    }
+    let k = CORNERS.with(|c| c.get());
+    if k == 1.0 { n } else { (n as f32 * k).round().clamp(0.0, 40.0) as u8 }
+}
+
+/// The colour for video titles.
+fn title_color() -> Color32 {
+    if classic() { tc().link } else { TITLES.with(|t| t.get()).unwrap_or(tc().text) }
 }
 
 /// The current colours.
@@ -408,6 +424,40 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
 }
 
 /// Paint an animated background over the whole window (behind everything else).
+/// Load a theme picture (logo or background) as a texture, safely.
+fn load_picture(ctx: &egui::Context, path: &std::path::Path, name: &str) -> Option<egui::TextureHandle> {
+    let img = usertheme::decode_limited(&std::fs::read(path).ok()?).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    Some(ctx.load_texture(name, ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR))
+}
+
+/// A theme's gradient or picture behind everything.
+fn paint_theme_background(ctx: &egui::Context, bg: &usertheme::BgLook, picture: Option<&egui::TextureHandle>) {
+    let screen = ctx.screen_rect();
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    match bg {
+        usertheme::BgLook::Plain => {}
+        usertheme::BgLook::Gradient(top, bottom) => {
+            let mut mesh = egui::Mesh::default();
+            vgradient(&mut mesh, screen, *top, *bottom);
+            painter.add(egui::Shape::mesh(mesh));
+        }
+        usertheme::BgLook::Picture(_, dim, toward) => {
+            painter.rect_filled(screen, 0.0, *toward);
+            if let Some(tex) = picture {
+                // Fill the window, cutting off the edges that don't fit (like a wallpaper).
+                let (iw, ih) = (tex.size()[0] as f32, tex.size()[1] as f32);
+                let (sw, sh) = (screen.width(), screen.height());
+                let scale = (sw / iw).max(sh / ih);
+                let (uw, uh) = (sw / (iw * scale), sh / (ih * scale));
+                let uv = Rect::from_min_size(egui::pos2((1.0 - uw) / 2.0, (1.0 - uh) / 2.0), Vec2::new(uw, uh));
+                painter.image(tex.id(), screen, uv, Color32::WHITE);
+            }
+            painter.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(toward.r(), toward.g(), toward.b(), (dim * 255.0) as u8));
+        }
+    }
+}
+
 fn paint_background(ctx: &egui::Context, anim: Anim, t: f64, strength: f32) {
     if anim == Anim::None || strength <= 0.0 {
         return;
@@ -3549,11 +3599,10 @@ fn logo_part(x: f32, y: f32) -> LogoPart {
     LogoPart::Empty
 }
 
-/// Gear colour: rust orange at the top left, red at the bottom right.
-fn logo_gear_color(x: f32, y: f32) -> [f32; 3] {
+/// Gear colour: from `a` at the top left (normally rust orange) to `b` at the bottom right (red).
+fn logo_gear_color(x: f32, y: f32, a: Color32, b: Color32) -> [f32; 3] {
     let t = ((x + y) * 0.5 * 0.5 + 0.5).clamp(0.0, 1.0);
-    let a = [247.0, 118.0, 32.0]; // rust orange
-    let b = [222.0, 32.0, 38.0]; // red
+    let (a, b) = ([a.r() as f32, a.g() as f32, a.b() as f32], [b.r() as f32, b.g() as f32, b.b() as f32]);
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
@@ -3567,6 +3616,13 @@ enum LogoLayer {
 
 /// The logo as an RGBA image (size × size).
 fn logo_rgba(size: u32, layer: LogoLayer) -> Vec<u8> {
+    logo_rgba_with(size, layer, &usertheme::LogoLook::default())
+}
+
+/// The logo in a theme's colours.
+fn logo_rgba_with(size: u32, layer: LogoLayer, look: &usertheme::LogoLook) -> Vec<u8> {
+    let f = |c: Color32| [c.r() as f32, c.g() as f32, c.b() as f32];
+    let (hole, play) = (f(look.center), f(look.play));
     const SS: u32 = 4; // 4×4 samples per pixel for smooth edges
     let mut out = vec![0u8; (size * size * 4) as usize];
     for py in 0..size {
@@ -3589,9 +3645,9 @@ fn logo_rgba(size: u32, layer: LogoLayer) -> Vec<u8> {
                     }
                     let c = match part {
                         LogoPart::Empty => continue,
-                        LogoPart::Gear => logo_gear_color(x, y),
-                        LogoPart::Hole => [24.0, 24.0, 24.0],
-                        LogoPart::Play => [250.0, 250.0, 250.0],
+                        LogoPart::Gear => logo_gear_color(x, y, look.gear, look.gear2),
+                        LogoPart::Hole => hole,
+                        LogoPart::Play => play,
                     };
                     acc[0] += c[0];
                     acc[1] += c[1];
@@ -3622,19 +3678,30 @@ fn logo_icon() -> egui::IconData {
 struct LogoTex {
     ring: egui::TextureHandle,
     center: egui::TextureHandle,
+    /// A theme's own logo picture, shown instead of the gear.
+    picture: Option<egui::TextureHandle>,
 }
 
 impl LogoTex {
     fn new(ctx: &egui::Context) -> Self {
+        Self::with(ctx, &usertheme::LogoLook::default())
+    }
+
+    fn with(ctx: &egui::Context, look: &usertheme::LogoLook) -> Self {
         // Drawn at 2× the size it's shown, so it stays sharp on high-DPI screens.
         let make = |name: &str, layer: LogoLayer| {
-            ctx.load_texture(name, ColorImage::from_rgba_unmultiplied([96, 96], &logo_rgba(96, layer)), egui::TextureOptions::LINEAR)
+            ctx.load_texture(name, ColorImage::from_rgba_unmultiplied([96, 96], &logo_rgba_with(96, layer, look)), egui::TextureOptions::LINEAR)
         };
-        LogoTex { ring: make("logo-ring", LogoLayer::Ring), center: make("logo-center", LogoLayer::Center) }
+        let picture = look.picture.as_ref().and_then(|p| load_picture(ctx, p, "logo-picture"));
+        LogoTex { ring: make("logo-ring", LogoLayer::Ring), center: make("logo-center", LogoLayer::Center), picture }
     }
 
     /// Draw the logo in `rect`. `spin` = how far the gear has turned (radians).
     fn paint(&self, ui: &egui::Ui, rect: Rect, spin: f32) {
+        if let Some(p) = &self.picture {
+            egui::Image::from_texture(egui::load::SizedTexture::new(p.id(), rect.size())).corner_radius(rr(4)).rotate(spin, Vec2::splat(0.5)).paint_at(ui, rect);
+            return;
+        }
         egui::Image::from_texture(egui::load::SizedTexture::new(self.ring.id(), rect.size()))
             .rotate(spin, Vec2::splat(0.5))
             .paint_at(ui, rect);
@@ -3642,7 +3709,6 @@ impl LogoTex {
     }
 }
 
-/// Write the logo as PNG icons for the app menu: DIR/<size>x<size>/apps/rustytube.png
 /// The Settings button: put a RustyTube shortcut on the desktop.
 fn make_desktop_shortcut() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -3665,6 +3731,7 @@ fn make_desktop_shortcut() -> Result<(), String> {
     os::make_desktop_shortcut(&exe, icon.as_deref())
 }
 
+/// Write the logo as PNG icons for the app menu: DIR/<size>x<size>/apps/rustytube.png
 fn write_icons(dir: &str) -> Result<(), String> {
     for size in [16u32, 22, 24, 32, 48, 64, 128, 256, 512, 1024] {
         let path = PathBuf::from(dir).join(format!("{size}x{size}/apps"));
@@ -5945,43 +6012,65 @@ enum EditorAct {
     StartFrom(String),
     Save(bool), // true = and share on GitHub
     Cancel,
+    Pick(&'static str), // "logo" or "background": open the file chooser
+    Use(&'static str, PathBuf), // a picture dropped onto the window
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum EditorTab {
+    Colors,
+    Background,
+    Logo,
+    Shape,
+    Details,
 }
 
 /// The theme creator's state.
 struct ThemeEditor {
-    file: usertheme::ThemeFile,
+    file: usertheme::ThemeFile, // its pictures are in usertheme::drafts_dir() until you save
     six: usertheme::Six,
+    tab: EditorTab,
     path: Option<PathBuf>, // the file being edited (None = a new theme)
     before: String,        // the theme to go back to on Cancel
-    shared: bool,          // show how sharing on GitHub works
+    share: Option<String>, // how to finish sharing on GitHub (after Share)
     message: Option<String>,
+    picking: Option<&'static str>, // a picture is being chosen or prepared
+    logo_picture: bool,            // "My own picture" is chosen for the logo
+    size: f32,                     // the size slider (used once you let go of it)
 }
 
 impl ThemeEditor {
     fn new(theme: Option<usertheme::CustomTheme>, current: &str) -> Self {
+        // Pictures you picked but never saved are thrown away.
+        let _ = std::fs::remove_dir_all(usertheme::drafts_dir());
         let (file, path) = match theme {
-            Some(t) => (t.file, Some(t.path)),
+            Some(t) => (usertheme::to_draft(&t), Some(t.path)),
             None => {
-                // A new theme starts from the colours you have now.
-                let anim_name = THEMES.iter().find(|t| t.name == current && t.group == ThemeGroup::Animated).map(|t| t.name.to_string());
-                let base = usertheme::get(current).map(|t| t.file);
-                let mut f = usertheme::ThemeFile {
-                    name: String::new(),
-                    author: String::new(),
-                    description: String::new(),
-                    style: base.as_ref().map_or_else(
-                        || if anim_name.is_some() { "animated".into() } else if theme_palette(current).light { "light".into() } else { "dark".into() },
-                        |b| b.style.clone(),
-                    ),
-                    animation: base.as_ref().map_or_else(|| anim_name.clone().unwrap_or_default(), |b| b.animation.clone()),
-                    colors: usertheme::ThemeColors { background: String::new(), surface: String::new(), text: String::new(), subtext: String::new(), accent: String::new(), link: String::new() },
+                // A new theme starts from the theme you have now.
+                let mut f = match usertheme::get(current) {
+                    Some(t) => {
+                        let mut f = usertheme::to_draft(&t);
+                        (f.name, f.author, f.description) = (String::new(), String::new(), String::new());
+                        f
+                    }
+                    None => {
+                        let mut f = usertheme::ThemeFile::blank();
+                        f.style = if theme_palette(current).light { "light" } else { "dark" }.into();
+                        if let Some(t) = THEMES.iter().find(|t| t.name == current && t.group == ThemeGroup::Animated) {
+                            f.background.kind = "animation".into();
+                            f.animation = t.name.into();
+                        }
+                        f.set_six(&Self::colors_of(current));
+                        f
+                    }
                 };
-                f.set_six(&Self::colors_of(current));
+                f.normalize();
                 (f, None)
             }
         };
         let six = file.six().unwrap_or_else(|| Self::colors_of("Dark"));
-        ThemeEditor { file, six, path, before: current.to_string(), shared: false, message: None }
+        let (logo_picture, size) = (!file.logo.image.is_empty(), file.size);
+        ThemeEditor { file, six, tab: EditorTab::Colors, path, before: current.to_string(), share: None, message: None, picking: None, logo_picture, size }
     }
 
     /// The six editable colours of any theme.
@@ -5993,6 +6082,29 @@ impl ThemeEditor {
         let solid = |c: Color32| Color32::from_rgb(c.r(), c.g(), c.b());
         let surface = if p.raised.a() == 255 { p.raised } else { solid(p.window) };
         [solid(p.bg), surface, p.text, p.sub, p.accent, p.link]
+    }
+}
+
+/// How to finish sharing a theme, and open what's needed (GitHub, and the folder with the files).
+fn start_sharing(t: &usertheme::CustomTheme) -> Result<String, String> {
+    match usertheme::share(t)? {
+        usertheme::Share::Page(url) => {
+            os::open(url);
+            Ok("Your browser opened GitHub with the theme filled in. Sign in (a free GitHub account), press \
+                \"Commit changes…\", then \"Propose changes\" and \"Create pull request\". Once it's checked and \
+                approved, it appears under Community for everyone."
+                .into())
+        }
+        usertheme::Share::Upload { page, folder, files } => {
+            os::open(&folder);
+            os::open(page);
+            Ok(format!(
+                "Your theme has pictures, so it's shared as {files} files. A folder with them opened, and so did GitHub's \
+                 upload page. Sign in (a free GitHub account), drag all {files} files from the folder onto the page, then \
+                 press \"Propose changes\" and \"Create pull request\". Once it's checked and approved, it appears \
+                 under Community for everyone."
+            ))
+        }
     }
 }
 
@@ -6123,6 +6235,8 @@ enum Msg {
     Liked(String, Result<bool, String>),
     /// Community themes finished downloading: how many there are.
     CommunityThemes(Result<usize, String>),
+    /// A picture for the theme creator is ready: ("logo" or "background", its file name in the drafts folder).
+    ThemePicture(&'static str, Option<Result<String, String>>),
     Commented(String, Result<(), String>, String),
 }
 
@@ -6247,6 +6361,9 @@ struct App {
     // Themes
     themes_open: bool,
     theme_editor: Option<ThemeEditor>,
+    look: usertheme::Look,      // what's on screen now (besides colours)
+    look_want: usertheme::Look, // what the theme (or the creator) wants
+    bg_picture: Option<(PathBuf, egui::TextureHandle)>,
     shortcut_on_desktop: bool, // checked when Settings opens
     shortcut_error: Option<String>,
     community: Option<Result<usize, String>>, // Community themes: how many, or why they didn't load
@@ -6397,6 +6514,9 @@ impl App {
             offline_music: false,
             themes_open: false,
             theme_editor: None,
+            look: usertheme::Look::default(),
+            look_want: usertheme::look_of(&theme),
+            bg_picture: None,
             shortcut_on_desktop: false,
             shortcut_error: None,
             community: None,
@@ -6475,13 +6595,23 @@ impl App {
             CLASSIC.with(|c| c.set(t == "Classic YouTube"));
             setup_style(&cc.egui_ctx, &p);
             (app.pal_from, app.pal_to, app.anim, app.anim_from) = (p, p, theme_anim(&t), theme_anim(&t));
+            app.look_want = usertheme::look_of(&t);
             app.config.theme = t;
         }
         app.themes_open = std::env::var_os("RUSTYTUBE_THEMES").is_some();
         // Hidden test option: RUSTYTUBE_THEME_EDITOR=1 opens the theme creator.
         if std::env::var_os("RUSTYTUBE_THEME_EDITOR").is_some() {
             let current = if app.config.theme.is_empty() { "Dark".to_string() } else { app.config.theme.clone() };
-            app.theme_editor = Some(ThemeEditor::new(None, &current));
+            let mut ed = ThemeEditor::new(usertheme::get(&current), &current);
+            // RUSTYTUBE_THEME_EDITOR=logo / background / shape / name opens that tab.
+            ed.tab = match std::env::var("RUSTYTUBE_THEME_EDITOR").as_deref() {
+                Ok("logo") => EditorTab::Logo,
+                Ok("background") => EditorTab::Background,
+                Ok("shape") => EditorTab::Shape,
+                Ok("name") => EditorTab::Details,
+                _ => EditorTab::Colors,
+            };
+            app.theme_editor = Some(ed);
         }
         // Hidden test option: RUSTYTUBE_PLAYLIST=ID opens that playlist's page on start.
         if let Ok(id) = std::env::var("RUSTYTUBE_PLAYLIST") {
@@ -8398,6 +8528,7 @@ impl App {
         self.pal_switch = now;
         self.anim_from = self.anim;
         self.anim = theme_anim(name);
+        self.look_want = usertheme::look_of(name);
         self.config.theme = name.to_string();
         if self.pal_to.light {
             self.config.last_light = name.to_string();
@@ -8405,6 +8536,26 @@ impl App {
             self.config.last_dark = name.to_string();
         }
         self.config.save();
+    }
+
+    /// Put a theme's corners, size, title colour, logo and background picture on screen.
+    fn apply_look(&mut self, ctx: &egui::Context) {
+        let (old, new) = (&self.look, self.look_want.clone());
+        CORNERS.with(|c| c.set(new.corners));
+        TITLES.with(|t| t.set(new.titles));
+        if old.logo.image_key() != new.logo.image_key() {
+            self.logo = LogoTex::with(ctx, &new.logo);
+        }
+        if (old.size - new.size).abs() > 0.001 {
+            ctx.set_zoom_factor(new.size);
+        }
+        let want_pic = if let usertheme::BgLook::Picture(p, ..) = &new.bg { Some(p.clone()) } else { None };
+        if want_pic.as_ref() != self.bg_picture.as_ref().map(|b| &b.0) {
+            self.bg_picture = want_pic.and_then(|p| load_picture(ctx, &p, "theme-background").map(|t| (p, t)));
+        }
+        self.look = new;
+        setup_style(ctx, &tc()); // button corners
+        ctx.request_repaint();
     }
 
     /// The ☀/🌙 button: swap between your last light and last dark theme.
@@ -8599,9 +8750,12 @@ impl App {
             Some(ThemeAct::Edit(id)) => self.theme_editor = usertheme::get(&id).map(|t| ThemeEditor::new(Some(t), &current)),
             Some(ThemeAct::Share(id)) => {
                 if let Some(t) = usertheme::get(&id) {
-                    os::open(usertheme::share_url(&t.file));
+                    let how = start_sharing(&t);
                     let mut ed = ThemeEditor::new(Some(t), &current);
-                    ed.shared = true;
+                    match how {
+                        Ok(h) => ed.share = Some(h),
+                        Err(e) => ed.message = Some(format!("Couldn't get it ready to share: {e}")),
+                    }
                     self.theme_editor = Some(ed);
                 }
             }
@@ -8630,83 +8784,287 @@ impl App {
         }
     }
 
-    /// The theme creator: a small window beside the app, which shows your colours as you pick them.
+    /// The theme creator: a window beside the app, which shows your theme on the whole app as you make it.
     fn theme_editor_window(&mut self, ctx: &egui::Context, now: f64) {
+        let tx = self.tx.clone();
         let Some(ed) = self.theme_editor.as_mut() else { return };
         let mut open = true;
         let mut act: Option<EditorAct> = None;
+        // A picture dropped onto the window goes to the Logo or Background tab you're on.
+        if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone())) {
+            match ed.tab {
+                EditorTab::Logo => act = Some(EditorAct::Use("logo", p)),
+                EditorTab::Background => act = Some(EditorAct::Use("background", p)),
+                _ => ed.message = Some("To use a picture, first open the Logo or Background tab, then drop it.".into()),
+            }
+        }
+        let base = {
+            let mut f = ed.file.clone();
+            f.set_six(&ed.six);
+            f.more_colors = Default::default();
+            f.palette()
+        };
+        let solid = |c: Color32| Color32::from_rgb(c.r(), c.g(), c.b());
+        // A colour button with an outline (so a colour close to the window's own still shows).
+        let color_button = |ui: &mut egui::Ui, c: &mut Color32| {
+            let r = ui.color_edit_button_srgba(c);
+            ui.painter().rect_stroke(r.rect, rr(2), egui::Stroke::new(1.0_f32, tc().sub), egui::StrokeKind::Outside);
+            r
+        };
+        // An optional colour stored as "#rrggbb" or "" (automatic).
+        let optional_color = |ui: &mut egui::Ui, value: &mut String, auto: Color32| {
+            let mut is_auto = value.is_empty();
+            if ui.checkbox(&mut is_auto, "Auto").on_hover_text("Worked out from your main colours").changed() {
+                *value = if is_auto { String::new() } else { usertheme::hex(auto) };
+            }
+            let mut c = usertheme::parse_hex(value).unwrap_or(auto);
+            if is_auto {
+                ui.add_enabled_ui(false, |ui| color_button(ui, &mut c));
+            } else if color_button(ui, &mut c).changed() {
+                *value = usertheme::hex(c);
+            }
+        };
+        let note = |ui: &mut egui::Ui, t: &str| {
+            ui.label(RichText::new(t).size(12.5).color(tc().sub));
+        };
         egui::Window::new(RichText::new("🎨  Theme creator").size(18.0).color(tc().text))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::RIGHT_TOP, Vec2::new(-24.0, 70.0))
-            .frame(egui::Frame::window(&ctx.style()).fill(tc().window).inner_margin(Margin::same(18)))
+            .anchor(Align2::RIGHT_TOP, Vec2::new(-24.0, 64.0))
+            .frame(egui::Frame::window(&ctx.style()).fill(tc().window).inner_margin(Margin::same(16)))
             .show(ctx, |ui| {
-                ui.set_width(400.0);
+                ui.set_width(440.0);
                 ui.spacing_mut().item_spacing.y = 7.0;
-                ui.label(RichText::new("RustyTube changes as you pick colours, so you can see how it looks.").size(12.5).color(tc().sub));
-                egui::Grid::new("theme_meta").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                    ui.label("Name");
-                    ui.add(egui::TextEdit::singleline(&mut ed.file.name).hint_text("Cherry Blossom").char_limit(40).desired_width(260.0));
-                    ui.end_row();
-                    ui.label("Made by");
-                    ui.add(egui::TextEdit::singleline(&mut ed.file.author).hint_text("Your nickname (optional)").char_limit(40).desired_width(260.0));
-                    ui.end_row();
-                    ui.label("About");
-                    ui.add(egui::TextEdit::singleline(&mut ed.file.description).hint_text("A few words (optional)").char_limit(200).desired_width(260.0));
-                    ui.end_row();
-                    ui.label("Style");
-                    ui.horizontal(|ui| {
-                        for (v, label) in [("dark", "Dark"), ("light", "Light"), ("animated", "Animated ✨")] {
-                            ui.radio_value(&mut ed.file.style, v.to_string(), label);
+                // Slider tracks, checkboxes and radio buttons that stand out from the window.
+                ui.spacing_mut().slider_width = 190.0;
+                ui.visuals_mut().widgets.inactive.bg_fill = mix(tc().window, tc().text, 0.22);
+                ui.visuals_mut().widgets.hovered.bg_fill = mix(tc().window, tc().text, 0.32);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (t, label) in [
+                        (EditorTab::Colors, "Colours"),
+                        (EditorTab::Background, "Background"),
+                        (EditorTab::Logo, "Logo"),
+                        (EditorTab::Shape, "Shape & size"),
+                        (EditorTab::Details, "Name"),
+                    ] {
+                        if ui.selectable_label(ed.tab == t, label).clicked() {
+                            ed.tab = t;
                         }
-                    });
-                    ui.end_row();
-                    if ed.file.style == "animated" {
-                        ui.label("Background");
-                        if ed.file.animation.is_empty() {
-                            ed.file.animation = "Aurora".into();
-                        }
-                        egui::ComboBox::from_id_salt("theme_anim").selected_text(ed.file.animation.clone()).width(250.0).show_ui(ui, |ui| {
-                            for a in usertheme::animation_names() {
-                                ui.selectable_value(&mut ed.file.animation, a.to_string(), a);
-                            }
-                        });
-                        ui.end_row();
                     }
-                    ui.label("Start from");
-                    egui::ComboBox::from_id_salt("theme_from").selected_text("Copy another theme's colours…").width(250.0).show_ui(ui, |ui| {
-                        for t in THEMES.iter().filter(|t| t.name != "Follow system (KDE)") {
-                            if ui.selectable_label(false, t.name).clicked() {
-                                act = Some(EditorAct::StartFrom(t.name.to_string()));
-                            }
-                        }
-                        for t in usertheme::all() {
-                            if ui.selectable_label(false, &t.file.name).clicked() {
-                                act = Some(EditorAct::StartFrom(t.id.clone()));
-                            }
-                        }
-                    });
-                    ui.end_row();
                 });
                 ui.separator();
-                for (i, (name, about)) in usertheme::COLOR_NAMES.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        let r = ui.color_edit_button_srgba(&mut ed.six[i]);
-                        // An outline, so a colour close to the window's own still shows.
-                        ui.painter().rect_stroke(r.rect, rr(2), egui::Stroke::new(1.0_f32, tc().sub), egui::StrokeKind::Outside);
-                        ui.label(RichText::new(*name).color(tc().text));
-                        ui.label(RichText::new(*about).size(12.0).color(tc().sub));
-                    });
-                }
-                let [bg, surface, text, sub, ..] = ed.six;
-                let (c1, c2) = (usertheme::contrast(text, bg).min(usertheme::contrast(text, surface)), usertheme::contrast(sub, bg));
-                let mark = |v: f32, need: f32| if v >= need { "✔" } else { "✖" };
-                ui.label(
-                    RichText::new(format!("Readability: text {} {c1:.1}  ·  grey text {} {c2:.1}   (higher is easier to read)", mark(c1, 4.5), mark(c2, 3.0)))
-                        .size(12.0)
-                        .color(tc().sub),
-                );
+                let max_h = (ctx.screen_rect().height() - 300.0).max(220.0);
+                egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.set_width(426.0);
+                    match ed.tab {
+                        EditorTab::Colors => {
+                            note(ui, "RustyTube changes as you pick colours, so you can see how it looks.");
+                            for (i, (name, about)) in usertheme::COLOR_NAMES.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    color_button(ui, &mut ed.six[i]);
+                                    ui.label(RichText::new(*name).color(tc().text));
+                                    ui.label(RichText::new(*about).size(12.0).color(tc().sub));
+                                });
+                            }
+                            let [bg, surface, text, sub, ..] = ed.six;
+                            let (c1, c2) = (usertheme::contrast(text, bg).min(usertheme::contrast(text, surface)), usertheme::contrast(sub, bg));
+                            let mark = |v: f32, need: f32| if v >= need { "✔" } else { "✖" };
+                            note(ui, &format!("Readability: text {} {c1:.1}  ·  grey text {} {c2:.1}   (higher is easier to read)", mark(c1, 4.5), mark(c2, 3.0)));
+                            ui.add_space(4.0);
+                            egui::CollapsingHeader::new(RichText::new("More colours").color(tc().text)).id_salt("more_colors").show(ui, |ui| {
+                                let autos = [solid(base.window), solid(base.hover), solid(base.border), solid(base.field), base.error, ed.six[2]];
+                                for (i, (name, about, value)) in ed.file.more_colors.fields_mut().into_iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        optional_color(ui, value, autos[i]);
+                                        ui.label(RichText::new(name).color(tc().text));
+                                        ui.label(RichText::new(about).size(12.0).color(tc().sub));
+                                    });
+                                }
+                            });
+                        }
+                        EditorTab::Background => {
+                            let mut kind = ed.file.bg_kind().to_string();
+                            ui.horizontal_wrapped(|ui| {
+                                for (k, label) in [("solid", "Plain colour"), ("gradient", "Gradient"), ("animation", "Moving ✨"), ("picture", "Picture 🖼")] {
+                                    ui.radio_value(&mut kind, k.to_string(), label);
+                                }
+                            });
+                            if kind != ed.file.bg_kind() {
+                                if kind == "animation" && ed.file.animation.is_empty() {
+                                    ed.file.animation = "Aurora".into();
+                                }
+                                if kind == "gradient" && ed.file.background.top.is_empty() {
+                                    ed.file.background.top = usertheme::hex(mix(ed.six[0], ed.six[4], 0.25));
+                                    ed.file.background.bottom = usertheme::hex(ed.six[0]);
+                                }
+                                ed.file.background.kind = kind.clone();
+                            }
+                            ui.add_space(4.0);
+                            match kind.as_str() {
+                                "gradient" => {
+                                    for (label, value, fallback) in [("Top", &mut ed.file.background.top, ed.six[0]), ("Bottom", &mut ed.file.background.bottom, ed.six[1])] {
+                                        ui.horizontal(|ui| {
+                                            let mut c = usertheme::parse_hex(value).unwrap_or(fallback);
+                                            if color_button(ui, &mut c).changed() {
+                                                *value = usertheme::hex(c);
+                                            }
+                                            ui.label(RichText::new(label).color(tc().text));
+                                        });
+                                    }
+                                }
+                                "animation" => {
+                                    ui.horizontal(|ui| {
+                                        ui.label("Moving background");
+                                        egui::ComboBox::from_id_salt("theme_anim").selected_text(ed.file.animation.clone()).width(220.0).show_ui(ui, |ui| {
+                                            for a in usertheme::animation_names() {
+                                                ui.selectable_value(&mut ed.file.animation, a.to_string(), a);
+                                            }
+                                        });
+                                    });
+                                    note(ui, "Moving backgrounds are dark, so they need the Dark style (Name tab). They pause while RustyTube isn't the active window.");
+                                }
+                                "picture" => {
+                                    ui.horizontal(|ui| {
+                                        if ed.picking == Some("background") {
+                                            ui.spinner();
+                                            ui.label("Getting the picture ready…");
+                                        } else {
+                                            if ui.button(if ed.file.background.image.is_empty() { "🖼  Choose a picture…" } else { "🖼  Choose another picture…" }).clicked() {
+                                                act = Some(EditorAct::Pick("background"));
+                                            }
+                                            if !ed.file.background.image.is_empty() {
+                                                ui.label(RichText::new("✔ Picture chosen").color(tc().text));
+                                            }
+                                        }
+                                    });
+                                    note(ui, "Or drop a picture onto this window. It's shrunk to at most 1920×1080, which keeps it small to share.");
+                                    let label = if ed.file.is_light() { "Lighten the picture" } else { "Darken the picture" };
+                                    ui.add(egui::Slider::new(&mut ed.file.background.dim, 0.2..=0.9).text(label).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                                    note(ui, "More keeps text easy to read; less shows more of the picture.");
+                                }
+                                _ => note(ui, "The Background colour from the Colours tab fills the page."),
+                            }
+                            if kind != "solid" {
+                                ui.add_space(4.0);
+                                let mut see = 1.0 - ed.file.background.panels;
+                                if ui.add(egui::Slider::new(&mut see, 0.0..=0.8).text("See-through side and top bars").custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed() {
+                                    ed.file.background.panels = ((1.0 - see) * 100.0).round() / 100.0;
+                                }
+                            }
+                        }
+                        EditorTab::Logo => {
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut ed.logo_picture, false, "RustyTube gear");
+                                ui.radio_value(&mut ed.logo_picture, true, "My own picture 🖼");
+                            });
+                            if ed.logo_picture {
+                                ui.horizontal(|ui| {
+                                    if ed.picking == Some("logo") {
+                                        ui.spinner();
+                                        ui.label("Getting the picture ready…");
+                                    } else {
+                                        if ui.button(if ed.file.logo.image.is_empty() { "🖼  Choose a picture…" } else { "🖼  Choose another picture…" }).clicked() {
+                                            act = Some(EditorAct::Pick("logo"));
+                                        }
+                                        if !ed.file.logo.image.is_empty() {
+                                            ui.label(RichText::new("✔ Picture chosen").color(tc().text));
+                                        }
+                                    }
+                                });
+                                note(ui, "Or drop a picture onto this window. A square picture works best; it's cut to a square and shrunk to 256×256.");
+                            } else {
+                                if !ed.file.logo.image.is_empty() {
+                                    ed.file.logo.image.clear();
+                                }
+                                let d = usertheme::LogoLook::default();
+                                let l = &mut ed.file.logo;
+                                for (label, value, auto) in [
+                                    ("Gear (top)", &mut l.gear, d.gear),
+                                    ("Gear (bottom)", &mut l.gear2, d.gear2),
+                                    ("Middle", &mut l.center, d.center),
+                                    ("Play button", &mut l.play, d.play),
+                                ] {
+                                    ui.horizontal(|ui| {
+                                        let mut c = usertheme::parse_hex(value).unwrap_or(auto);
+                                        if color_button(ui, &mut c).changed() {
+                                            *value = usertheme::hex(c);
+                                        }
+                                        ui.label(RichText::new(label).color(tc().text));
+                                    });
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("Use my accent colour").clicked() {
+                                        (l.gear, l.gear2) = (usertheme::hex(ed.six[4]), usertheme::hex(mix(ed.six[4], Color32::BLACK, 0.25)));
+                                    }
+                                    if ui.small_button("RustyTube's colours").clicked() {
+                                        (l.gear, l.gear2, l.center, l.play) = (String::new(), String::new(), String::new(), String::new());
+                                    }
+                                });
+                            }
+                            ui.checkbox(&mut ed.file.logo.spin, "Spin the logo while something loads");
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Words beside the logo").strong().color(tc().text));
+                            let l = &mut ed.file.logo;
+                            for (hint, word, color, auto) in [("Rusty", &mut l.word1, &mut l.word1_color, ed.six[2]), ("Tube", &mut l.word2, &mut l.word2_color, ed.six[4])] {
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::TextEdit::singleline(word).hint_text(hint).char_limit(16).desired_width(150.0));
+                                    optional_color(ui, color, auto);
+                                });
+                            }
+                            note(ui, "Leave them empty for \"RustyTube\". They can't say YouTube or Google.");
+                        }
+                        EditorTab::Shape => {
+                            ui.add(egui::Slider::new(&mut ed.file.corners, 0.0..=2.0).text("Rounded corners").custom_formatter(|v, _| match v {
+                                v if v < 0.05 => "Square".into(),
+                                v => format!("{:.0}%", v * 100.0),
+                            }));
+                            note(ui, "0 = square corners, 100% = RustyTube's normal, 200% = very round.");
+                            ui.add_space(6.0);
+                            let r = ui.add(egui::Slider::new(&mut ed.size, 0.85..=1.3).text("Size of everything").custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                            if !r.dragged() && (ed.size - ed.file.size).abs() > 0.001 {
+                                ed.file.size = (ed.size * 100.0).round() / 100.0; // used once you let go of the slider
+                            }
+                            note(ui, "Makes text, buttons and pictures bigger or smaller, for easier reading or to fit more on screen.");
+                        }
+                        EditorTab::Details => {
+                            egui::Grid::new("theme_meta").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                                ui.label("Name");
+                                ui.add(egui::TextEdit::singleline(&mut ed.file.name).hint_text("Cherry Blossom").char_limit(40).desired_width(280.0));
+                                ui.end_row();
+                                ui.label("Made by");
+                                ui.add(egui::TextEdit::singleline(&mut ed.file.author).hint_text("Your nickname (optional)").char_limit(40).desired_width(280.0));
+                                ui.end_row();
+                                ui.label("About");
+                                ui.add(egui::TextEdit::singleline(&mut ed.file.description).hint_text("A few words (optional)").char_limit(200).desired_width(280.0));
+                                ui.end_row();
+                                ui.label("Style");
+                                ui.horizontal(|ui| {
+                                    ui.radio_value(&mut ed.file.style, "dark".to_string(), "Dark");
+                                    ui.radio_value(&mut ed.file.style, "light".to_string(), "Light");
+                                });
+                                ui.end_row();
+                                ui.label("Start from");
+                                egui::ComboBox::from_id_salt("theme_from").selected_text("Copy another theme…").width(270.0).show_ui(ui, |ui| {
+                                    for t in THEMES.iter().filter(|t| t.name != "Follow system (KDE)") {
+                                        if ui.selectable_label(false, t.name).clicked() {
+                                            act = Some(EditorAct::StartFrom(t.name.to_string()));
+                                        }
+                                    }
+                                    for t in usertheme::all() {
+                                        if ui.selectable_label(false, &t.file.name).clicked() {
+                                            act = Some(EditorAct::StartFrom(t.id.clone()));
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+                            });
+                            note(ui, "Dark and Light decide how menus and checkboxes look. Start from copies everything from another theme (except the name).");
+                        }
+                    }
+                });
+                ui.separator();
                 ed.file.set_six(&ed.six);
                 let problems = ed.file.problems();
                 for p in &problems {
@@ -8715,9 +9073,8 @@ impl App {
                 if let Some(m) = &ed.message {
                     ui.label(RichText::new(m).size(12.5).color(tc().error));
                 }
-                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    let ok = problems.is_empty();
+                    let ok = problems.is_empty() && ed.picking.is_none();
                     if ui.add_enabled(ok, egui::Button::new("💾 Save")).clicked() {
                         act = Some(EditorAct::Save(false));
                     }
@@ -8728,43 +9085,67 @@ impl App {
                         act = Some(EditorAct::Cancel);
                     }
                 });
-                if ed.shared {
+                if let Some(how) = &ed.share {
                     ui.separator();
                     ui.label(RichText::new("Sharing on GitHub").strong().color(tc().text));
-                    ui.label(
-                        RichText::new(
-                            "Your browser opened GitHub with the theme filled in. Sign in (a free GitHub account), \
-                             press \"Commit changes…\" and then \"Propose changes\" and \"Create pull request\". \
-                             Once it's checked and approved, it appears under Community for everyone.",
-                        )
-                        .size(12.5)
-                        .color(tc().sub),
-                    );
-                    if ui.small_button("Open GitHub again").clicked() {
-                        os::open(usertheme::share_url(&ed.file));
-                    }
+                    note(ui, how);
                 }
             });
         if !open {
             act = Some(EditorAct::Cancel);
         }
-        // Show the colours on the whole app while editing.
-        let (p, anim) = (ed.file.palette(), ed.file.anim());
-        if p != self.pal_to || anim != self.anim {
+        // Show the theme on the whole app while editing.
+        let (p, anim, look) = (ed.file.palette(), ed.file.anim(), ed.file.look(&usertheme::drafts_dir()));
+        if p != self.pal_to || anim != self.anim || look != self.look_want {
             CLASSIC.with(|c| c.set(false));
             (self.pal_from, self.pal_to, self.anim, self.anim_from) = (p, p, anim, anim);
+            self.look_want = look;
             ctx.request_repaint();
         }
         match act {
             None => {}
+            Some(EditorAct::Pick(kind)) => {
+                ed.picking = Some(kind);
+                let c = ctx.clone();
+                thread::spawn(move || {
+                    let r = os::pick_picture().map(|p| usertheme::prepare_picture(&p, kind));
+                    let _ = tx.send(Msg::ThemePicture(kind, r));
+                    c.request_repaint();
+                });
+            }
+            Some(EditorAct::Use(kind, path)) => {
+                ed.picking = Some(kind);
+                let c = ctx.clone();
+                thread::spawn(move || {
+                    let _ = tx.send(Msg::ThemePicture(kind, Some(usertheme::prepare_picture(&path, kind))));
+                    c.request_repaint();
+                });
+            }
             Some(EditorAct::StartFrom(name)) => {
-                ed.six = ThemeEditor::colors_of(&name);
-                if let Some(t) = usertheme::get(&name) {
-                    (ed.file.style, ed.file.animation) = (t.file.style, t.file.animation);
-                } else if let Some(t) = THEMES.iter().find(|t| t.name == name) {
-                    ed.file.style = if t.group == ThemeGroup::Animated { "animated" } else if theme_palette(&name).light { "light" } else { "dark" }.into();
-                    ed.file.animation = if t.group == ThemeGroup::Animated { name.clone() } else { String::new() };
-                }
+                let keep = (ed.file.name.clone(), ed.file.author.clone(), ed.file.description.clone());
+                let mut f = match usertheme::get(&name) {
+                    Some(t) => usertheme::to_draft(&t),
+                    None => {
+                        let mut f = usertheme::ThemeFile::blank();
+                        let t = THEMES.iter().find(|t| t.name == name);
+                        f.style = if theme_palette(&name).light { "light" } else { "dark" }.into();
+                        if t.is_some_and(|t| t.group == ThemeGroup::Animated) {
+                            f.background.kind = "animation".into();
+                            f.animation = name.clone();
+                        }
+                        if name == "Classic YouTube" {
+                            f.corners = 0.2;
+                            f.more_colors.titles = usertheme::hex(theme_palette(&name).link);
+                        }
+                        f.set_six(&ThemeEditor::colors_of(&name));
+                        f
+                    }
+                };
+                f.normalize();
+                (f.name, f.author, f.description) = keep;
+                ed.six = f.six().unwrap_or(ed.six);
+                (ed.logo_picture, ed.size) = (!f.logo.image.is_empty(), f.size);
+                ed.file = f;
             }
             Some(EditorAct::Cancel) => {
                 let back = ed.before.clone();
@@ -8772,17 +9153,21 @@ impl App {
                 self.set_theme(&back, now);
             }
             Some(EditorAct::Save(share)) => {
-                ed.file.name = ed.file.name.trim().to_string();
-                ed.file.author = ed.file.author.trim().to_string();
-                ed.file.description = ed.file.description.trim().to_string();
-                match usertheme::save(&ed.file, ed.path.as_deref()) {
+                if !ed.logo_picture {
+                    ed.file.logo.image.clear();
+                }
+                match usertheme::save(&ed.file, ed.path.as_deref(), &usertheme::drafts_dir()) {
                     Ok(id) => {
-                        ed.path = usertheme::get(&id).map(|t| t.path);
+                        let saved = usertheme::get(&id);
+                        ed.path = saved.as_ref().map(|t| t.path.clone());
                         ed.before = id.clone();
+                        ed.message = None;
                         if share {
-                            os::open(usertheme::share_url(&ed.file));
-                            ed.shared = true;
-                            ed.message = None;
+                            match saved.as_ref().map(start_sharing) {
+                                Some(Ok(how)) => ed.share = Some(how),
+                                Some(Err(e)) => ed.message = Some(format!("Saved, but couldn't get it ready to share: {e}")),
+                                None => {}
+                            }
                         } else {
                             self.theme_editor = None;
                         }
@@ -11602,7 +11987,7 @@ fn card(ui: &mut egui::Ui, v: &Video, thumbs: &mut Thumbs, now: f64, w: f32, th:
     ui.add_space(10.0);
     let mut job = LayoutJob::single_section(
         v.title.clone(),
-        TextFormat { font_id: FontId::proportional(if vertical { 14.0 } else { 15.0 }), color: if classic() { tc().link } else { tc().text }, ..Default::default() },
+        TextFormat { font_id: FontId::proportional(if vertical { 14.0 } else { 15.0 }), color: title_color(), ..Default::default() },
     );
     job.wrap.max_width = w;
     job.wrap.max_rows = 2;
@@ -11777,6 +12162,12 @@ impl eframe::App for App {
         }
         if k < 1.0 && self.anim_from != self.anim {
             paint_background(ctx, self.anim_from, tnow, 1.0 - k);
+        }
+        if self.look_want != self.look {
+            self.apply_look(ctx);
+        }
+        if self.anim == Anim::None {
+            paint_theme_background(ctx, &self.look.bg, self.bg_picture.as_ref().map(|b| &b.1));
         }
         paint_background(ctx, self.anim, tnow, if self.anim_from != self.anim { k } else { 1.0 });
         if self.anim != Anim::None {
@@ -12358,6 +12749,25 @@ impl eframe::App for App {
                         }
                     }
                 }
+                Msg::ThemePicture(kind, r) => {
+                    if let Some(ed) = self.theme_editor.as_mut() {
+                        ed.picking = None;
+                        match r {
+                            None => {} // cancelled
+                            Some(Err(e)) => ed.message = Some(e),
+                            Some(Ok(name)) => {
+                                ed.message = None;
+                                if kind == "logo" {
+                                    ed.file.logo.image = name;
+                                    ed.logo_picture = true;
+                                } else {
+                                    ed.file.background.image = name;
+                                    ed.file.background.kind = "picture".into();
+                                }
+                            }
+                        }
+                    }
+                }
                 Msg::CommunityThemes(r) => {
                     self.community_loading = false;
                     self.community = Some(r);
@@ -12688,6 +13098,7 @@ impl eframe::App for App {
                     let (badge, badge_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
                     let step = std::f32::consts::TAU / LOGO_TEETH as f32;
                     let dt = ui.input(|i| i.stable_dt).min(0.1);
+                    let busy = busy && self.look.logo.spin;
                     if busy {
                         self.logo_spin += dt * 2.4;
                         ui.ctx().request_repaint();
@@ -12702,7 +13113,9 @@ impl eframe::App for App {
                             self.logo_spin = target;
                         }
                     }
-                    self.logo.paint(ui, badge, self.logo_spin);
+                    // A picture logo stands upright unless something is loading.
+                    let spin = if self.logo.picture.is_some() && !busy { 0.0 } else { self.logo_spin };
+                    self.logo.paint(ui, badge, spin);
                     ui.add_space(7.0);
                     // A very narrow window: just the gear, no "RustyTube" (and no account name), to make room.
                     let tiny = ctx.screen_rect().width() < 820.0;
@@ -12712,8 +13125,9 @@ impl eframe::App for App {
                             self.page = Page::Home;
                         }
                     } else {
-                        let logo = ui.add(egui::Label::new(RichText::new("Rusty").size(21.0).strong().color(tc().text)).sense(Sense::click())).union(badge_resp);
-                        let logo2 = ui.add(egui::Label::new(RichText::new("Tube").size(21.0).strong().color(tc().accent)).sense(Sense::click()));
+                        let l = &self.look.logo;
+                        let logo = ui.add(egui::Label::new(RichText::new(&l.word1).size(21.0).strong().color(l.word1_color.unwrap_or(tc().text))).sense(Sense::click())).union(badge_resp);
+                        let logo2 = ui.add(egui::Label::new(RichText::new(&l.word2).size(21.0).strong().color(l.word2_color.unwrap_or(tc().accent))).sense(Sense::click()));
                         if logo.clicked() || logo2.clicked() {
                             self.page = Page::Home;
                         }

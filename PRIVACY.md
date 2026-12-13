@@ -41,7 +41,9 @@ Each of these services has its own privacy policy. Your IP address is visible to
 RustyTube connects to, just as with a web browser.
 
 Sharing a theme opens GitHub in your browser; nothing is sent until you submit it there yourself,
-and what you submit (your theme and the name you gave as its maker) becomes public.
+and what you submit (your theme, its pictures, and the name you gave as its maker) becomes public.
+Pictures you pick for a theme are shrunk and re-saved by RustyTube first, which also drops hidden
+details stored inside photos (such as where they were taken).
 
 Notifications for new videos and live streams are checked by RustyTube itself on your computer;
 no push service is involved.

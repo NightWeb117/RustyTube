@@ -1,0 +1,33 @@
+{
+  "name": "Night City",
+  "author": "RustyTube",
+  "description": "Glowing windows over a city at night.",
+  "style": "dark",
+  "colors": {
+    "background": "#120c22",
+    "surface": "#241a3a",
+    "text": "#f4eefe",
+    "subtext": "#b9acd6",
+    "accent": "#ffb347",
+    "link": "#ffd27a"
+  },
+  "more_colors": {
+    "titles": "#ffe3b0"
+  },
+  "background": {
+    "kind": "picture",
+    "image": "night-city-by-rustytube.background.jpg",
+    "dim": 0.4,
+    "panels": 0.45
+  },
+  "logo": {
+    "gear": "#ffb347",
+    "gear2": "#ff6a3d",
+    "play": "#120c22",
+    "center": "#ffe3b0",
+    "word1": "Night",
+    "word2": "Tube"
+  },
+  "corners": 0.0,
+  "size": 1.1
+}

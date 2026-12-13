@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- **Theme creator:** make your own theme with live preview and a readability check.
+- **Theme creator:** make your own theme with live preview and a readability check: colours
+  (plus pop-up windows, hover, borders, search box, errors and video titles), a gradient, moving
+  or picture background, a recoloured or picture logo with your own words beside it, corner
+  roundness and size.
 - **Community themes:** share a theme to RustyTube's GitHub in a few clicks; shared themes appear
   in everyone's theme picker.
 - **Desktop shortcut** button in Settings (Linux and Windows).
