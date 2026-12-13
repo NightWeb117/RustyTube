@@ -418,7 +418,6 @@ pub fn install(kind: &Kind, file: &std::path::Path, relaunch: bool) -> Result<Af
             let dir = exe().and_then(|e| e.parent().map(PathBuf::from)).ok_or("RustyTube couldn't find its folder.")?;
             let unpack = update_dir().join("unpacked");
             let _ = std::fs::remove_dir_all(&unpack);
-            let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
             // Windows' own tar (in Windows since 2018) unpacks zips, without needing PowerShell's add-ons.
             std::fs::create_dir_all(&unpack).map_err(|e| e.to_string())?;
             let tar = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\tar.exe");
@@ -433,34 +432,10 @@ pub fn install(kind: &Kind, file: &std::path::Path, relaunch: bool) -> Result<Af
                 .is_ok_and(|s| s.success());
             let src = std::fs::read_dir(&unpack).ok().and_then(|mut d| d.find_map(|e| e.ok().map(|e| e.path()).filter(|p| p.join("rustytube.exe").exists())));
             let Some(src) = src.filter(|_| ok) else { return Err("Couldn't unpack the new version.".into()) };
-            // Once RustyTube (and its upload checker) has closed, copy the new files over the old ones.
-            let exe = dir.join("rustytube.exe");
-            // Its log (update.log) is kept next to it, to see later what happened.
-            let script = format!(
-                "Start-Transcript -Path '{log}' -Force | Out-Null\r\n\
-                 $p={pid}; while (Get-Process -Id $p -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 300 }}\r\n\
-                 Get-Process -Name rustytube -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq '{exe}' }} | Stop-Process -Force\r\n\
-                 Start-Sleep -Milliseconds 500\r\n\
-                 $ok = $false\r\n\
-                 foreach ($try in 1..10) {{\r\n\
-                   try {{ Copy-Item -Path '{src}\\*' -Destination '{dir}' -Recurse -Force -ErrorAction Stop; $ok = $true; break }}\r\n\
-                   catch {{ \"Try $try`: $_\"; Start-Sleep -Seconds 1 }}\r\n\
-                 }}\r\n\
-                 if ($ok) {{ 'Updated.' }} else {{ 'The update could not copy the new files.' }}\r\n\
-                 {start}\r\n\
-                 Stop-Transcript | Out-Null\r\n",
-                log = q(&update_dir().join("update.log")),
-                pid = std::process::id(),
-                exe = q(&exe),
-                src = q(&src),
-                dir = q(&dir),
-                start = if relaunch { format!("Start-Process -FilePath '{}'", q(&exe)) } else { String::new() },
-            );
-            let ps1 = update_dir().join("update.ps1");
-            std::fs::write(&ps1, script).map_err(|e| e.to_string())?;
-            let mut c = Command::new("powershell");
-            c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"]).arg(&ps1);
-            c.env_remove("PSModulePath"); // use Windows PowerShell's own add-ons (not PowerShell 7's, if that started us)
+            // The new RustyTube (from the unpacked download) waits for this one to close, then copies itself
+            // and its files over the old ones (see finish_update_cli).
+            let mut c = Command::new(src.join("rustytube.exe"));
+            c.arg("--finish-update").arg(std::process::id().to_string()).arg(&src).arg(&dir).arg(if relaunch { "1" } else { "0" });
             os::spawn_detached(c).map_err(|e| format!("Couldn't start the update: {e}"))?;
             Ok(After::Quit)
         }
@@ -505,6 +480,100 @@ pub fn install(kind: &Kind, file: &std::path::Path, relaunch: bool) -> Result<Af
         #[allow(unreachable_patterns)]
         _ => Err("RustyTube can't update itself here.".into()),
     }
+}
+
+fn process_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let out = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .creation_flags(0x0800_0000)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("kill").arg("-0").arg(pid.to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+}
+
+/// Copy everything in `from` into `to` (folders too), replacing what's there. A file that's in use
+/// is tried again for a few seconds. Returns how many files were copied.
+fn copy_over(from: &std::path::Path, to: &std::path::Path, log: &mut impl std::io::Write) -> Result<usize, String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let mut n = 0;
+    for e in std::fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if src.is_dir() {
+            n += copy_over(&src, &dst, log)?;
+            continue;
+        }
+        let mut tries = 0;
+        loop {
+            match std::fs::copy(&src, &dst) {
+                Ok(_) => break,
+                Err(err) if tries < 15 => {
+                    tries += 1;
+                    let _ = writeln!(log, "{} is in use ({err}); trying again", dst.display());
+                    thread::sleep(Duration::from_secs(1));
+                }
+                Err(err) => return Err(format!("{}: {err}", dst.display())),
+            }
+        }
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// `rustytube --finish-update PID FROM TO RELAUNCH`: run by the new version (Windows zip) once it's
+/// unpacked. Waits for the old RustyTube (PID) to close, copies the new files over it, and starts
+/// it again if RELAUNCH is 1. Writes what happened to update.log.
+pub fn finish_update_cli(args: &[String]) -> i32 {
+    use std::io::Write;
+    let _ = std::fs::create_dir_all(update_dir());
+    let mut log = std::fs::File::create(update_dir().join("update.log")).map(Box::new).map(|b| b as Box<dyn Write>).unwrap_or_else(|_| Box::new(std::io::sink()));
+    let (Some(pid), Some(from), Some(to)) = (args.first().and_then(|p| p.parse::<u32>().ok()), args.get(1), args.get(2)) else {
+        let _ = writeln!(log, "Wrong arguments: {args:?}");
+        return 2;
+    };
+    let relaunch = args.get(3).map(String::as_str) == Some("1");
+    let _ = writeln!(log, "Updating {to} to RustyTube {} (waiting for {pid} to close)", current());
+    for _ in 0..300 {
+        if !process_alive(pid) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    // RustyTube's upload checker runs the same program file, so it has to stop too.
+    #[cfg(windows)]
+    {
+        let me = std::process::id();
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "rustytube.exe", "/FI", &format!("PID ne {me}")])
+            .creation_flags(0x0800_0000)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    thread::sleep(Duration::from_millis(500));
+    let code = match copy_over(std::path::Path::new(from), std::path::Path::new(to), &mut log) {
+        Ok(n) => {
+            let _ = writeln!(log, "Updated ({n} files).");
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(log, "The update could not copy the new files: {e}");
+            1
+        }
+    };
+    if relaunch {
+        let exe = std::path::Path::new(to).join(if cfg!(windows) { "rustytube.exe" } else { "rustytube" });
+        let _ = os::spawn_detached(Command::new(exe));
+    }
+    code
 }
 
 /// `rustytube --update-now`: check, download, check the fingerprint and install, without a window
@@ -595,6 +664,24 @@ mod tests {
         }
         assert!(Kind::Other("x".into()).pick(&r).is_none());
         assert!(!allowed_url("https://evil.example/rustytube.exe") && allowed_url("https://github.com/NightWeb117/RustyTube/releases/download/v1/x"));
+    }
+
+    #[test]
+    fn copies_new_files_over_old_ones() {
+        let base = std::env::temp_dir().join(format!("rustytube-copy-test-{}", std::process::id()));
+        let (new, old) = (base.join("new"), base.join("old"));
+        std::fs::create_dir_all(new.join("tools")).unwrap();
+        std::fs::create_dir_all(old.join("tools")).unwrap();
+        std::fs::write(new.join("rustytube.exe"), "v2").unwrap();
+        std::fs::write(new.join("tools/yt-dlp.exe"), "v2").unwrap();
+        std::fs::write(old.join("rustytube.exe"), "v1").unwrap();
+        std::fs::write(old.join("tools/yt-dlp.exe"), "v1").unwrap();
+        std::fs::write(old.join("tools/keep.txt"), "mine").unwrap();
+        assert_eq!(copy_over(&new, &old, &mut Vec::new()).unwrap(), 2);
+        assert_eq!(std::fs::read_to_string(old.join("rustytube.exe")).unwrap(), "v2");
+        assert_eq!(std::fs::read_to_string(old.join("tools/yt-dlp.exe")).unwrap(), "v2");
+        assert_eq!(std::fs::read_to_string(old.join("tools/keep.txt")).unwrap(), "mine");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

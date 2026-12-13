@@ -14143,6 +14143,10 @@ fn main() -> eframe::Result {
         println!("RustyTube {}", update::current());
         return Ok(());
     }
+    // `rustytube --finish-update …`: the last step of updating the Windows zip version (see update.rs).
+    if args.get(1).map(String::as_str) == Some("--finish-update") {
+        std::process::exit(update::finish_update_cli(&args[2..]));
+    }
     // `rustytube --update-now`: update RustyTube without opening it (also used by the automatic tests).
     if args.get(1).map(String::as_str) == Some("--update-now") {
         std::process::exit(update::update_now_cli());
