@@ -23,6 +23,7 @@ ureq = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 raw-window-handle = "0.6"
 libloading = "0.8"
+ring = "0.17"
 # Unpacks Python, yt-dlp and the other helpers from the app the first time it starts.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 libc = "0.2"

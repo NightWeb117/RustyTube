@@ -1790,6 +1790,7 @@ dependencies = [
  "libc",
  "libloading",
  "raw-window-handle",
+ "ring",
  "serde",
  "serde_json",
  "ureq",

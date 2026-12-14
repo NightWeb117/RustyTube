@@ -2431,6 +2431,7 @@ dependencies = [
  "ksni",
  "libloading",
  "raw-window-handle",
+ "ring",
  "serde",
  "serde_json",
  "tray-icon",

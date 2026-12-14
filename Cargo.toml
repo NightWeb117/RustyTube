@@ -32,6 +32,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 raw-window-handle = "0.6"
 # Loads the video player (libmpv) when the app starts, so one build works with any mpv version.
 libloading = "0.8"
+# Encryption for sending your login to RustyTube on a Meta Quest (already used for secure connections).
+ring = "0.17"
 
 # The tray icon (Linux: the StatusNotifierItem standard that KDE, GNOME with AppIndicator, etc. use).
 [target.'cfg(target_os = "linux")'.dependencies]

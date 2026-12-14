@@ -26,6 +26,7 @@ mod usertheme;
 mod update;
 #[cfg(target_os = "android")]
 mod android;
+mod link;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -1776,6 +1777,27 @@ fn account_info(cookie_file: &str) -> Result<Info, String> {
     let v = run_helper(Some(cookie_file), "whoami", "", "", None)?;
     let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
     Ok((s("name"), s("handle"), s("photo")))
+}
+
+/// Meta Quest: where you can put a cookies.txt with SideQuest (the app's own folder on the Quest's storage).
+fn quest_cookie_file() -> PathBuf {
+    PathBuf::from(std::env::var_os("RUSTYTUBE_ANDROID_EXTERNAL").unwrap_or_default()).join("cookies.txt")
+}
+
+/// Keep a login that came from a PC (or a cookies.txt) as a new account. Asks YouTube who it is
+/// if the name didn't come with it.
+fn save_sent_login(l: &link::Login) -> Result<Account, String> {
+    if !l.cookies.contains("youtube.com") {
+        return Err("That isn't a YouTube login.".into());
+    }
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let cookie_file = data_dir().join("accounts").join(format!("{stamp}.cookies.txt"));
+    let _ = std::fs::create_dir_all(cookie_file.parent().unwrap());
+    std::fs::write(&cookie_file, &l.cookies).map_err(|e| format!("Couldn't save the login: {e}"))?;
+    os::make_private(&cookie_file);
+    let path = cookie_file.to_string_lossy().to_string();
+    let (name, handle, photo) = if l.name.is_empty() { account_info(&path).unwrap_or_default() } else { (l.name.clone(), l.handle.clone(), l.photo.clone()) };
+    Ok(Account { cookie_file: path, label: "Signed in from your PC".into(), name, handle, photo })
 }
 
 /// The whole sign-in: open a temporary Firefox window, wait for it to close,
@@ -6359,6 +6381,16 @@ struct App {
     signin_open: bool,
     signin_busy: bool,
     signin_msg: String,
+    // Getting the login from a PC (Meta Quest) / sending it to a Quest (PC). See link.rs.
+    link_rx: Option<Receiver<link::Event>>,
+    link_stop: Option<Sender<()>>,
+    link_code: String,
+    send_open: bool,
+    send_addr: String,
+    send_rx: Option<Receiver<Result<link::Sending, String>>>,
+    send_wait: Option<link::Sending>,
+    send_done: Option<Receiver<Result<(), String>>>,
+    send_msg: String,
     account_warning: String,
     confirm_remove: Option<usize>, // account waiting for "are you sure?"
     watch: Option<Watch>,
@@ -6533,6 +6565,15 @@ impl App {
             signin_open: false,
             signin_busy: false,
             signin_msg: String::new(),
+            link_rx: None,
+            link_stop: None,
+            link_code: String::new(),
+            send_open: false,
+            send_addr: String::new(),
+            send_rx: None,
+            send_wait: None,
+            send_done: None,
+            send_msg: String::new(),
             account_warning: String::new(),
             confirm_remove: None,
             watch: None,
@@ -6720,6 +6761,13 @@ impl App {
             app.config.theme = t;
         }
         app.themes_open = std::env::var_os("RUSTYTUBE_THEMES").is_some();
+        // Hidden test options: RUSTYTUBE_SIGNIN=1 opens the sign-in window, RUSTYTUBE_SEND_LOGIN=1 "Send my login to my Quest".
+        app.signin_open = std::env::var_os("RUSTYTUBE_SIGNIN").is_some();
+        app.send_open = std::env::var_os("RUSTYTUBE_SEND_LOGIN").is_some();
+        // (RUSTYTUBE_SEND_LOGIN=ADDRESS also connects there, and confirms the number 3 seconds later.)
+        if let Some(a) = std::env::var("RUSTYTUBE_SEND_LOGIN").ok().filter(|a| a.contains('.')) {
+            app.send_addr = a;
+        }
         // Hidden test option: RUSTYTUBE_THEME_EDITOR=1 opens the theme creator.
         if std::env::var_os("RUSTYTUBE_THEME_EDITOR").is_some() {
             let current = if app.config.theme.is_empty() { "Dark".to_string() } else { app.config.theme.clone() };
@@ -11981,6 +12029,207 @@ impl App {
         }
     }
 
+    /// Meta Quest: sign in with the login from RustyTube on your PC (Google blocks signing in inside apps).
+    fn quest_signin_window(&mut self, ctx: &egui::Context) {
+        if self.link_rx.is_none() {
+            let (rx, stop) = link::start_receiving();
+            self.link_rx = Some(rx);
+            self.link_stop = Some(stop);
+            self.signin_msg.clear();
+        }
+        let mut got = None;
+        while let Some(ev) = self.link_rx.as_ref().and_then(|r| r.try_recv().ok()) {
+            match ev {
+                link::Event::Code(c) => {
+                    self.link_code = c;
+                    self.signin_msg.clear();
+                }
+                link::Event::Done(l) => got = l,
+                link::Event::Failed(e) => {
+                    self.link_code.clear();
+                    self.signin_msg = e;
+                }
+            }
+        }
+        if let Some(l) = got {
+            self.link_stop = None;
+            self.link_rx = None;
+            self.link_code.clear();
+            self.signin_finished(save_sent_login(&l), ctx);
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(300));
+        let ip = link::local_ip().unwrap_or_else(|| "(not on Wi-Fi?)".into());
+        let mut open = self.signin_open;
+        let mut use_file = false;
+        egui::Window::new(RichText::new("Sign in").size(18.0).color(tc().text))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(520.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(egui::Frame::window(&ctx.style()).fill(tc().window).inner_margin(Margin::same(20)))
+            .show(ctx, |ui| {
+                ui.set_max_width(520.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if self.link_code.is_empty() {
+                    ui.label(RichText::new("Google doesn't allow signing in inside apps, so RustyTube on your PC sends your login here:").color(tc().text));
+                    ui.label(RichText::new("1.  On your PC, open RustyTube and sign in.").color(tc().text));
+                    ui.label(RichText::new("2.  Click your account picture (top right) → 📱 Send my login to my Quest.").color(tc().text));
+                    ui.label(RichText::new("3.  Type this address there:").color(tc().text));
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(&ip).size(34.0).strong().color(tc().accent));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Waiting for your PC… (both need to be on the same Wi-Fi)").size(13.0).color(tc().sub));
+                    });
+                } else {
+                    ui.label(RichText::new("Your PC is connected. Check that it shows this number:").color(tc().text));
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(&self.link_code).size(40.0).strong().color(tc().accent));
+                    });
+                    ui.label(RichText::new("If it matches, click \"Numbers match\" on your PC. If not, click Cancel there.").color(tc().sub));
+                }
+                if !self.signin_msg.is_empty() {
+                    ui.label(RichText::new(&self.signin_msg).color(tc().error));
+                }
+                ui.separator();
+                ui.label(RichText::new(format!(
+                    "No PC version? Put a cookies.txt file (from a browser extension) in this folder on the Quest with SideQuest:\n{}",
+                    quest_cookie_file().display()
+                )).size(12.5).color(tc().sub));
+                if ui.button("Use cookies.txt").clicked() {
+                    use_file = true;
+                }
+            });
+        self.signin_open = open;
+        if use_file && !self.signin_busy {
+            let path = quest_cookie_file();
+            if !path.exists() {
+                self.signin_msg = "There's no cookies.txt in that folder yet.".into();
+            } else {
+                self.signin_busy = true;
+                self.signin_msg.clear();
+                let (tx, c) = (self.tx.clone(), ctx.clone());
+                thread::spawn(move || {
+                    let r = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|cookies| {
+                        let _ = std::fs::remove_file(&path); // don't leave the login lying around
+                        save_sent_login(&link::Login { cookies, name: String::new(), handle: String::new(), photo: String::new() })
+                    });
+                    let _ = tx.send(Msg::SignedIn(r));
+                    c.request_repaint();
+                });
+            }
+        }
+    }
+
+    /// PC: send this account's login to RustyTube on a Meta Quest (see link.rs).
+    fn send_login_window(&mut self, ctx: &egui::Context) {
+        if let Some(r) = self.send_rx.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.send_rx = None;
+            match r {
+                Ok(s) => self.send_wait = Some(s),
+                Err(e) => self.send_msg = e,
+            }
+        }
+        if let Some(r) = self.send_done.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.send_done = None;
+            self.send_msg = match r {
+                Ok(()) => "✅ Sent! RustyTube on your Quest is now signed in.".into(),
+                Err(e) => e,
+            };
+        }
+        if self.send_rx.is_some() || self.send_done.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        let mut open = self.send_open;
+        let (mut connect, mut confirm, mut cancel) = (false, false, false);
+        // Hidden test option (see RUSTYTUBE_SEND_LOGIN): connect, then confirm after 3 seconds.
+        if std::env::var("RUSTYTUBE_SEND_LOGIN").is_ok_and(|a| a.contains('.')) {
+            let now = ctx.input(|i| i.time);
+            let key = egui::Id::new("send_test");
+            let (connected_at, step): (f64, u8) = ctx.data(|d| d.get_temp(key)).unwrap_or((0.0, 0));
+            if step == 0 && now > 2.0 {
+                connect = true;
+                ctx.data_mut(|d| d.insert_temp(key, (now, 1u8)));
+            } else if step == 1 && self.send_wait.is_some() {
+                ctx.data_mut(|d| d.insert_temp(key, (now, 2u8)));
+            } else if step == 2 && now - connected_at > 3.0 {
+                confirm = true;
+                ctx.data_mut(|d| d.insert_temp(key, (now, 3u8)));
+            }
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        egui::Window::new(RichText::new("Send my login to my Quest").size(18.0).color(tc().text))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(480.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(egui::Frame::window(&ctx.style()).fill(tc().window).inner_margin(Margin::same(20)))
+            .show(ctx, |ui| {
+                ui.set_max_width(480.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if let Some(s) = &self.send_wait {
+                    ui.label(RichText::new("Connected. Does your Quest show this number?").color(tc().text));
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(s.code()).size(40.0).strong().color(tc().accent));
+                    });
+                    ui.horizontal(|ui| {
+                        let b = egui::Button::new(RichText::new("  Numbers match: send my login  ").color(tc().bg)).fill(tc().link);
+                        confirm = ui.add(b).clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
+                    ui.label(RichText::new("Only send if the numbers are the same: a different number means you're not talking to your Quest.").size(12.5).color(tc().sub));
+                } else {
+                    ui.label(RichText::new("On your Quest, open RustyTube and press Sign in. It shows an address: type it here.").color(tc().text));
+                    ui.horizontal(|ui| {
+                        let edit = ui.add(egui::TextEdit::singleline(&mut self.send_addr).hint_text("192.168.1.23").desired_width(200.0));
+                        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if self.send_rx.is_some() || self.send_done.is_some() {
+                            ui.spinner();
+                        } else if ui.button("Connect").clicked() || enter {
+                            connect = true;
+                        }
+                    });
+                    ui.label(RichText::new("Your login goes straight to your Quest over your home network, encrypted, and nowhere else.").size(12.5).color(tc().sub));
+                }
+                if !self.send_msg.is_empty() {
+                    let ok = self.send_msg.starts_with('✅');
+                    ui.label(RichText::new(&self.send_msg).color(if ok { tc().text } else { tc().error }));
+                }
+            });
+        if connect && !self.send_addr.trim().is_empty() {
+            self.send_msg.clear();
+            let (tx, rx) = channel();
+            let (addr, c) = (self.send_addr.clone(), ctx.clone());
+            thread::spawn(move || {
+                let _ = tx.send(link::connect(&addr));
+                c.request_repaint();
+            });
+            self.send_rx = Some(rx);
+        }
+        if confirm {
+            if let (Some(s), Some(a)) = (self.send_wait.take(), self.config.current().cloned()) {
+                let (tx, rx) = channel();
+                let c = ctx.clone();
+                thread::spawn(move || {
+                    let r = std::fs::read_to_string(&a.cookie_file)
+                        .map_err(|e| format!("Couldn't read this account's login: {e}"))
+                        .and_then(|cookies| link::send(s, &link::Login { cookies, name: a.name, handle: a.handle, photo: a.photo }));
+                    let _ = tx.send(r);
+                    c.request_repaint();
+                });
+                self.send_done = Some(rx);
+            }
+        }
+        if cancel || !open {
+            self.send_wait = None; // closing the connection tells the Quest
+        }
+        self.send_open = open;
+    }
+
     /// Round profile photo, or a coloured circle with the first letter while it loads.
     fn avatar(&mut self, ui: &mut egui::Ui, a: &Account, size: f32, now: f64) -> egui::Response {
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
@@ -12300,6 +12549,11 @@ impl App {
                 set_alerts(alerts);
             }
             ui.separator();
+            if !cfg!(target_os = "android") && ui.button("📱  Send my login to my Quest").on_hover_text("Sign in RustyTube on your Meta Quest with this account").clicked() {
+                self.send_open = true;
+                self.send_msg.clear();
+                ui.memory_mut(|m| m.close_popup());
+            }
             if ui.button("➕  Add another account").clicked() {
                 action = Some(AccountAction::OpenAdd);
             }
@@ -14161,7 +14415,18 @@ impl eframe::App for App {
         }
 
         if self.signin_open {
-            self.signin_window(ctx);
+            if cfg!(target_os = "android") {
+                self.quest_signin_window(ctx);
+            } else {
+                self.signin_window(ctx);
+            }
+        } else if let Some(stop) = self.link_stop.take() {
+            let _ = stop.send(()); // the window was closed: stop waiting for a PC
+            self.link_rx = None;
+            self.link_code.clear();
+        }
+        if self.send_open {
+            self.send_login_window(ctx);
         }
         if self.save.is_some() {
             self.save_window(ctx);

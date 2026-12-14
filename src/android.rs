@@ -33,6 +33,11 @@ pub fn setup(app: &AndroidApp) {
         std::env::set_var("TMPDIR", cache.join("tmp"));
         std::env::set_var("RUSTYTUBE_ANDROID_LIBS", &libs);
         std::env::set_var("RUSTYTUBE_ANDROID_RUNTIME", &runtime);
+        // The app's folder on the Quest's storage (you can put files there with SideQuest).
+        if let Some(ext) = app.external_data_path() {
+            let _ = std::fs::create_dir_all(&ext);
+            std::env::set_var("RUSTYTUBE_ANDROID_EXTERNAL", ext);
+        }
         std::env::set_var("PYTHONHOME", runtime.join("python"));
         std::env::set_var("PYTHONDONTWRITEBYTECODE", "1");
         std::env::set_var("PYTHONIOENCODING", "utf-8");
