@@ -20,6 +20,11 @@ your user account can read, and uses it (through yt-dlp) to show your own feed, 
 playlists. **RustyTube never sees or stores your password.** *Remove this account from RustyTube*
 in the account menu deletes that file.
 
+**Send my login to my Quest** copies that login file from RustyTube on your PC to RustyTube on
+your Meta Quest, directly over your home network (port 47812), encrypted with a one-time key that
+you check with the 6-digit number both screens show. It isn't sent anywhere else. The Quest only
+listens while its sign-in window is open.
+
 When you are signed in, YouTube sees your activity in RustyTube much as it would on youtube.com.
 You can stop RustyTube adding videos to your YouTube history with **Pause history**.
 

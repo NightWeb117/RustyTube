@@ -5,7 +5,7 @@
 <h1 align="center">RustyTube</h1>
 
 <p align="center">
-  A fast, lightweight YouTube app for Linux and Windows, written in Rust.<br>
+  A fast, lightweight YouTube app for Linux, Windows and Meta Quest, written in Rust.<br>
   No browser, no ads in the app, no tracking by the app.
 </p>
 
@@ -50,6 +50,7 @@
   (see [themes/](themes/README.md)).
 - **Tray icon:** keep music playing with the window closed.
 - **Automatic updates** on Windows and every Linux package type (see [Download](#download)).
+- **Meta Quest:** the same app on your headset, installed with SideQuest (see [Meta Quest](#meta-quest)).
 
 | | |
 |---|---|
@@ -70,6 +71,7 @@ Get the newest version from the **[Releases page](https://github.com/NightWeb117
 | **Ubuntu, Debian, Mint, Pop!_OS** | `rustytube_…_amd64.deb` | `sudo apt install ./rustytube_*_amd64.deb` |
 | **Fedora, openSUSE** | `rustytube-….x86_64.rpm` | `sudo dnf install ./rustytube-*.x86_64.rpm` |
 | **Any other Linux** | `rustytube-…-linux-x86_64.tar.gz` | Unpack it, then run `./install.sh` (no sudo needed; it tells you what's missing). |
+| **Meta Quest** (2, 3, 3S, Pro) | `rustytube-…-meta-quest-arm64.apk` | Install it with [SideQuest](https://sidequestvr.com) (see [Meta Quest](#meta-quest)). |
 
 The Linux versions run on distributions from about 2020 onward (glibc 2.31 or newer).
 To put RustyTube on your desktop, use **Settings → Add a shortcut to my desktop**.
@@ -117,6 +119,43 @@ account menu.
 
 **Windows:** you need Firefox installed to sign in.
 
+## Meta Quest
+
+RustyTube runs on Meta Quest headsets as a flat window, like the Quest's own browser. It isn't in
+the Meta Store, so you install it yourself ("sideload" it) with SideQuest:
+
+1. Turn on **Developer Mode** for your headset (in the Meta Horizon app on your phone:
+   **Devices → your headset → Headset settings → Developer mode**). This needs a free Meta
+   developer account the first time.
+2. Install [SideQuest](https://sidequestvr.com/setup-howto) (the "Advanced Installer") on your
+   computer, plug the headset in with a USB cable, and allow USB debugging in the headset.
+3. Download `rustytube-…-meta-quest-arm64.apk` from the
+   [Releases page](https://github.com/NightWeb117/RustyTube/releases/latest) and drag it onto
+   SideQuest (or use its **Install APK file from folder** button).
+4. In the headset, open **App Library → Unknown Sources → RustyTube**.
+
+Point and click with the controllers, and scroll with the **thumbsticks**. The first start takes a
+few seconds longer while it unpacks.
+
+**Signing in:** Google doesn't allow signing in inside apps like this one, so RustyTube on your
+PC sends its login to your Quest. Sign in on your PC, press **Sign in** on the Quest, then on the
+PC open the account menu → **📱 Send my login to my Quest** and type the address the Quest shows.
+Both show the same 6-digit number; if they match, confirm on the PC. The login goes straight to
+your headset over your home Wi-Fi, encrypted, and nowhere else. (No PC version? Put a `cookies.txt`
+in the folder the Quest's sign-in window shows, using SideQuest's file manager.)
+
+**Differences from the PC version:**
+- Videos take a few seconds longer to start (about 10 seconds, and about 20 the first time after
+  YouTube updates its player), because the headset solves YouTube's player checks more slowly.
+- Downloaded audio is saved as **M4A** instead of MP3. Downloads go to
+  `Android/data/io.github.nightweb117.rustytube.quest/files/` on the headset, where SideQuest's
+  file manager can copy them off.
+- Not on the Quest (yet): the clip maker, tray icon, desktop shortcut, Discord status and
+  automatic updates (install a new APK over the old one with SideQuest; your settings stay).
+
+The APK has everything inside (Python, yt-dlp, mpv, FFmpeg and QuickJS); see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ## Building from source
 
 You need [Rust](https://rustup.rs) (stable).
@@ -137,6 +176,9 @@ Packages:
   checked versions.
 - `packaging/windows/rustytube.iss`: the Windows installer, made from that zip with
   [Inno Setup](https://jrsoftware.org/isinfo.php) (the release workflow does this on Windows).
+- `quest/build-apk.sh`: the Meta Quest APK. Needs the Android SDK and NDK, Java and the
+  `aarch64-linux-android` Rust target; see the top of the script. It downloads the bundled
+  programs at fixed, checked versions and builds a small FFmpeg.
 
 Releases are built automatically by GitHub Actions when a version tag (like `v0.2.0`) is pushed.
 

@@ -8,7 +8,8 @@
 # Java (JAVA_HOME), Rust with the aarch64-linux-android / x86_64-linux-android target,
 # python3.14 (to pre-compile yt-dlp so it starts faster), zip, unzip and curl.
 #
-# Signing: set QUEST_KEYSTORE (and QUEST_KEYSTORE_PASS) to sign with RustyTube's release key.
+# Signing: set QUEST_KEYSTORE (and QUEST_KEYSTORE_PASS, or QUEST_KEYSTORE_PASS_FILE: a file
+# holding the password) to sign with RustyTube's release key.
 # Without them it uses a debug key, which is fine for testing.
 set -euo pipefail
 
@@ -213,7 +214,9 @@ DEBUG_FLAG=(); [ -z "${QUEST_KEYSTORE:-}" ] && DEBUG_FLAG=(--debug-mode)
 "$BT/zipalign" -f -p 4 "$WORK/base.apk" "$WORK/aligned.apk"
 
 if [ -n "${QUEST_KEYSTORE:-}" ]; then
-    KS="$QUEST_KEYSTORE"; KS_PASS="pass:${QUEST_KEYSTORE_PASS:?set QUEST_KEYSTORE_PASS}"
+    KS="$QUEST_KEYSTORE"
+    if [ -n "${QUEST_KEYSTORE_PASS_FILE:-}" ]; then KS_PASS="file:$QUEST_KEYSTORE_PASS_FILE"
+    else KS_PASS="pass:${QUEST_KEYSTORE_PASS:?set QUEST_KEYSTORE_PASS or QUEST_KEYSTORE_PASS_FILE}"; fi
 else
     KS="$HOME/.android/rustytube-debug.keystore"; KS_PASS="pass:android"
     if [ ! -f "$KS" ]; then

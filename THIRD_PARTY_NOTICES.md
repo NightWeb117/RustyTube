@@ -32,6 +32,24 @@ the exact versions above is at the "Source code" links. If any link stops workin
 an issue on this repository and we will provide the source for as long as we offer that
 Windows download, and for at least three years after.
 
+## Meta Quest version
+
+The Quest APK (`rustytube-…-meta-quest-arm64.apk`) includes these:
+
+| Part | Version | License | Where it comes from | Source code |
+|---|---|---|---|---|
+| **mpv** (libmpv.so) and **FFmpeg** libraries (libav*.so, libsw*.so), video player | mpv v0.41.0-1049-g0b7ed670f, from mpv-android 2026-09-17 | GPL-3.0-or-later (FFmpeg built with --enable-gpl --enable-version3), unchanged | [mpv-android 2026-09-17](https://github.com/mpv-android/mpv-android/releases/tag/2026-09-17) | [mpv-android at 2026-09-17 with its build scripts](https://github.com/mpv-android/mpv-android/tree/2026-09-17), [mpv](https://github.com/mpv-player/mpv) |
+| **FFmpeg** programs (libffmpeg.so, libffprobe.so), for downloads | 9.1, built by `quest/build-apk.sh` (its exact options are there) | LGPL-2.1-or-later | [ffmpeg.org](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz) (signature checked) | same link |
+| **Python** (libpython3.14.so and the standard library), runs yt-dlp | 3.14.11 (python.org's Android build) | PSF License 2.0, with OpenSSL (Apache-2.0), SQLite (public domain), libffi, bzip2 and XZ; texts in the APK at `assets/runtime.zip`: `python/lib/python3.14/LICENSE.txt` | [python.org](https://www.python.org/downloads/android/) | same link |
+| **yt-dlp** | 2026.12.12 | Unlicense | [PyPI](https://pypi.org/project/yt-dlp/2026.12.12/) | [GitHub](https://github.com/yt-dlp/yt-dlp) |
+| **yt-dlp-ejs**, solves YouTube's player checks | 0.9.0 | Unlicense, MIT and ISC | [PyPI](https://pypi.org/project/yt-dlp-ejs/0.9.0/) | [GitHub](https://github.com/yt-dlp/ejs) |
+| **QuickJS-ng** (libqjs.so), runs yt-dlp-ejs | v0.18.0 | MIT | [quickjs-ng v0.18.0](https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0) | same link |
+| **mutagen**, adds cover art to downloaded audio | 1.48.1 | GPL-2.0-or-later | [PyPI](https://pypi.org/project/mutagen/1.48.1/) | [GitHub](https://github.com/quodlibet/mutagen) |
+| **certifi**, trusted certificates | 2026.11.20 | MPL-2.0 | [PyPI](https://pypi.org/project/certifi/2026.11.20/) | [GitHub](https://github.com/certifi/python-certifi) |
+| **winit** (Rust library), with a small patch for scroll and hover events | 0.30.13 | Apache-2.0 | crates.io | the patch: [quest/winit-android-scroll.patch](quest/winit-android-scroll.patch) |
+
+The same source code offer as above applies to the GPL parts of the Quest APK.
+
 ## Online services
 
 RustyTube is an unofficial app and is **not affiliated with, endorsed by or sponsored by

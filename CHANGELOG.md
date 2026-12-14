@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 (2026-12-13)
+
+- **Meta Quest version:** RustyTube on your Quest 2, 3, 3S or Pro, as a window like the Quest's
+  browser. Install `rustytube-0.4.0-meta-quest-arm64.apk` with SideQuest. Point and click with the
+  controllers, scroll with the thumbsticks. Videos, Shorts, live streams, downloads (video as MP4,
+  sound as M4A) and Watch offline work; it has Python, yt-dlp, mpv, FFmpeg and QuickJS inside.
+- **Send my login to my Quest** (account menu on the PC): Google blocks signing in inside apps, so
+  the PC sends its login to the Quest over your home network, encrypted, after you check that both
+  show the same 6-digit number. A `cookies.txt` works too.
+
 ## 0.3.0 (2026-12-13)
 
 - **Theme creator:** make your own theme with live preview and a readability check: colours

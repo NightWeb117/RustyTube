@@ -149,6 +149,7 @@ jobs:
           | Ubuntu, Debian, Mint | `….deb`: `sudo apt install ./` it |
           | Fedora, openSUSE | `….rpm`: `sudo dnf install ./` it |
           | Any other Linux | `…-linux-x86_64.tar.gz`: unpack and run `./install.sh` |
+          | Meta Quest | `…-meta-quest-arm64.apk`: install it with SideQuest ([how](https://github.com/NightWeb117/RustyTube#meta-quest)) |
 
           RustyTube is an unofficial app, not made or endorsed by YouTube or Google.
           Windows may warn that the app is unrecognized: click **More info → Run anyway**.
