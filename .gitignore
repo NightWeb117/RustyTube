@@ -1,3 +1,6 @@
 target/
 dist/
 *.bak*
+quest/target/
+quest/.deps/
+quest/.build/

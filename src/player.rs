@@ -284,6 +284,16 @@ impl Player {
             for (k, v) in opts {
                 mpv_set_option_string(mpv, cstr(k).as_ptr(), cstr(v).as_ptr());
             }
+            // Android (Meta Quest): mpv's secure connections need the list of trusted certificates the app brings.
+            #[cfg(target_os = "android")]
+            if let Ok(ca) = std::env::var("SSL_CERT_FILE") {
+                mpv_set_option_string(mpv, cstr("tls-ca-file").as_ptr(), cstr(&ca).as_ptr());
+                mpv_set_option_string(mpv, cstr("tls-verify").as_ptr(), cstr("yes").as_ptr());
+            }
+            // Hidden test option: RUSTYTUBE_MPV_OPTS="hwdec=no;vo=..." sets more mpv options (for testing on new devices).
+            for (k, v) in std::env::var("RUSTYTUBE_MPV_OPTS").unwrap_or_default().split(';').filter_map(|kv| kv.split_once('=')) {
+                mpv_set_option_string(mpv, cstr(k.trim()).as_ptr(), cstr(v.trim()).as_ptr());
+            }
             // Hidden test option: RUSTYTUBE_MPV_LOG=FILE makes mpv write what it's doing there.
             if let Ok(f) = std::env::var("RUSTYTUBE_MPV_LOG") {
                 mpv_set_option_string(mpv, cstr("log-file").as_ptr(), cstr(&f).as_ptr());

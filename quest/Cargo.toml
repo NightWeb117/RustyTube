@@ -1,0 +1,37 @@
+# RustyTube for Meta Quest: an Android app that runs RustyTube's own code (../src).
+# Built by quest/build-apk.sh. The Linux and Windows builds don't use this folder.
+[package]
+name = "rustytube-meta-quest"
+# Keep this the same as the main Cargo.toml (the app shows it as its version).
+version = "0.3.0"
+edition = "2021"
+description = "RustyTube for Meta Quest (Android)"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "rustytube"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+# The same libraries as the main app, plus what Android needs.
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = "2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+raw-window-handle = "0.6"
+libloading = "0.8"
+# Unpacks Python, yt-dlp and the other helpers from the app the first time it starts.
+zip = { version = "2", default-features = false, features = ["deflate"] }
+libc = "0.2"
+# The window and input on Android (the same version eframe uses).
+winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

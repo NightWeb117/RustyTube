@@ -24,6 +24,8 @@ use player::{NativeDisplay, Player};
 mod os;
 mod usertheme;
 mod update;
+#[cfg(target_os = "android")]
+mod android;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -14502,6 +14504,17 @@ impl eframe::App for App {
     }
 }
 
+/// RustyTube for Meta Quest starts here (see quest/).
+#[cfg(target_os = "android")]
+pub fn android_run(a: winit::platform::android::activity::AndroidApp) {
+    android::setup(&a);
+    let options = eframe::NativeOptions { android_app: Some(a), ..Default::default() };
+    if let Err(e) = eframe::run_native("RustyTube", options, Box::new(|cc| Ok(Box::new(App::new(cc))))) {
+        eprintln!("RustyTube stopped: {e}");
+    }
+}
+
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn main() -> eframe::Result {
     os::setup();
     // Hidden test mode: `rustytube --test-details VIDEO_ID` prints what the watch page would load.

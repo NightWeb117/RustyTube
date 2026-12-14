@@ -110,7 +110,11 @@ pub fn tool(name: &str) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
         cmd
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        super::android::tool(name)
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         Command::new(name)
     }
