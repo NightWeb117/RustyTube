@@ -125,11 +125,7 @@ pub fn tool(name: &str) -> std::process::Command {
     let python = libs.join("libpyrun.so");
     match name {
         "python3" => std::process::Command::new(python),
-        "yt-dlp" => {
-            let mut c = std::process::Command::new(python);
-            c.args(["-m", "yt_dlp", "--js-runtimes"]).arg(format!("quickjs:{}", libs.join("libqjs.so").display()));
-            c
-        }
+        "yt-dlp" => std::process::Command::new(libs.join("libytdlp.so")), // see quest/pyrun.c
         _ => std::process::Command::new(name), // not on the Quest: fails, and the caller says so
     }
 }

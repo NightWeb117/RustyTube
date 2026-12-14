@@ -93,10 +93,12 @@ PREFIX="$PYDIR/prefix"
 cp "$PREFIX"/lib/libpython3.14.so "$PREFIX"/lib/lib*_python.so "$WORK/lib/$ABI/"
 "$LLVM/$TRIPLE$API-clang" -O2 -fPIE -pie -I "$PREFIX/include/python3.14" "$QUEST/pyrun.c" \
     -L "$PREFIX/lib" -lpython3.14 -o "$WORK/lib/$ABI/libpyrun.so"
+"$LLVM/$TRIPLE$API-clang" -O2 -fPIE -pie -DYTDLP -I "$PREFIX/include/python3.14" "$QUEST/pyrun.c" \
+    -L "$PREFIX/lib" -lpython3.14 -o "$WORK/lib/$ABI/libytdlp.so"
 
 # QuickJS (a self-contained program) for yt-dlp's JavaScript checks.
 cp "$DEPS/qjs-$QJS_VER-$PYARCH" "$WORK/lib/$ABI/libqjs.so"
-chmod 755 "$WORK/lib/$ABI/libqjs.so" "$WORK/lib/$ABI/libpyrun.so"
+chmod 755 "$WORK/lib/$ABI/libqjs.so" "$WORK/lib/$ABI/libpyrun.so" "$WORK/lib/$ABI/libytdlp.so"
 
 # The video player: libmpv and FFmpeg from the mpv-android app (not its Java part, libplayer.so).
 unzip -q -o "$DEPS/mpv-android-$MPV_VER-$ABI.apk" "lib/$ABI/*" -x "lib/$ABI/libplayer.so" -d "$WORK"
@@ -113,6 +115,12 @@ mkdir -p "$LIBPY/site-packages"
 for w in yt_dlp-2026.12.12 yt_dlp_ejs-0.9.0 certifi-2026.11.20; do
     unzip -q -o "$DEPS/$w-py3-none-any.whl" -d "$LIBPY/site-packages"
 done
+# QuickJS (the only JavaScript engine on the Quest) needs ~17 s to prepare YouTube's player code.
+# Turn on yt-dlp's own (normally off) cache of the prepared player, so that happens once per
+# YouTube player update instead of for every video (then a video starts in ~4 s).
+EJS="$LIBPY/site-packages/yt_dlp/extractor/youtube/jsc/_builtin/ejs.py"
+grep -q "_ENABLE_PREPROCESSED_PLAYER_CACHE = False" "$EJS" || { echo "yt-dlp changed: check the player cache line in $EJS" >&2; exit 1; }
+sed -i 's/_ENABLE_PREPROCESSED_PLAYER_CACHE = False/_ENABLE_PREPROCESSED_PLAYER_CACHE = True/' "$EJS"
 # Pre-compile so the first starts are quick (python3.14 here makes the same files as on the Quest).
 if command -v python3.14 >/dev/null; then
     python3.14 -m compileall -q -j0 --invalidation-mode unchecked-hash -d /runtime "$LIBPY" >/dev/null || true

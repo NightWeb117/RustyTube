@@ -290,6 +290,12 @@ impl Player {
                 mpv_set_option_string(mpv, cstr("tls-ca-file").as_ptr(), cstr(&ca).as_ptr());
                 mpv_set_option_string(mpv, cstr("tls-verify").as_ptr(), cstr("yes").as_ptr());
             }
+            // Android: there's no yt-dlp on the system, so point mpv at the app's own (libytdlp.so).
+            #[cfg(target_os = "android")]
+            if let Ok(libs) = std::env::var("RUSTYTUBE_ANDROID_LIBS") {
+                let o = format!("ytdl_hook-ytdl_path={libs}/libytdlp.so");
+                mpv_set_option_string(mpv, cstr("script-opts").as_ptr(), cstr(&o).as_ptr());
+            }
             // Hidden test option: RUSTYTUBE_MPV_OPTS="hwdec=no;vo=..." sets more mpv options (for testing on new devices).
             for (k, v) in std::env::var("RUSTYTUBE_MPV_OPTS").unwrap_or_default().split(';').filter_map(|kv| kv.split_once('=')) {
                 mpv_set_option_string(mpv, cstr(k.trim()).as_ptr(), cstr(v.trim()).as_ptr());
@@ -425,6 +431,32 @@ impl Player {
                     RenderParam { kind: PARAM_BLOCK_FOR_TARGET_TIME, data: &mut block as *mut _ as *mut c_void },
                     RenderParam { kind: PARAM_INVALID, data: std::ptr::null_mut() },
                 ];
+                // Leave mpv a clean slate: the window's own drawing can leave settings behind that
+                // some graphics chips (the Meta Quest's) apply to the video too.
+                {
+                    let gl = &self.gl;
+                    gl.disable(glow::SCISSOR_TEST);
+                    gl.disable(glow::BLEND);
+                    gl.disable(glow::CULL_FACE);
+                    gl.disable(glow::DEPTH_TEST);
+                    gl.disable(glow::STENCIL_TEST);
+                    gl.color_mask(true, true, true, true);
+                    gl.use_program(None);
+                    gl.bind_vertex_array(None);
+                    gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
+                    gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
+                    gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+                    gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+                    gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+                    gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
+                    for unit in 0..8 {
+                        gl.active_texture(glow::TEXTURE0 + unit);
+                        gl.bind_sampler(unit, None);
+                        gl.bind_texture(glow::TEXTURE_2D, None);
+                    }
+                    gl.active_texture(glow::TEXTURE0);
+                }
                 mpv_render_context_render(self.render, params.as_mut_ptr());
                 self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             }
