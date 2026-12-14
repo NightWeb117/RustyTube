@@ -42,6 +42,19 @@ pub fn setup(app: &AndroidApp) {
         std::env::set_var("PYTHONDONTWRITEBYTECODE", "1");
         std::env::set_var("PYTHONIOENCODING", "utf-8");
         std::env::set_var("LD_LIBRARY_PATH", &libs);
+        // Programs yt-dlp looks for by name (ffmpeg, ffprobe, yt-dlp): links in files/bin to the
+        // app's lib*.so programs, with files/bin first on the PATH.
+        let bin = files.join("bin");
+        let _ = std::fs::create_dir_all(&bin);
+        for (name, lib) in [("ffmpeg", "libffmpeg.so"), ("ffprobe", "libffprobe.so"), ("yt-dlp", "libytdlp.so")] {
+            let link = bin.join(name);
+            if std::fs::read_link(&link).ok().as_deref() != Some(libs.join(lib).as_path()) {
+                let _ = std::fs::remove_file(&link); // the app's folder changes with each update
+                let _ = std::os::unix::fs::symlink(libs.join(lib), &link);
+            }
+        }
+        let path = std::env::var("PATH").unwrap_or_else(|_| "/system/bin".into());
+        std::env::set_var("PATH", format!("{}:{path}", bin.display()));
         std::env::set_var("SSL_CERT_FILE", runtime.join("python/lib/python3.14/site-packages/certifi/cacert.pem"));
     }
     // Testing: KEY=VALUE lines in files/env.txt (put there with adb) turn on RustyTube's hidden test options.

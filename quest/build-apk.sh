@@ -73,7 +73,27 @@ case "$ARCH" in
 esac
 get yt_dlp-2026.12.12-py3-none-any.whl https://files.pythonhosted.org/packages/c8/b0/648ddb4e9c0a03af66f85e363f8034def1ca281c48e73118238e00676299/yt_dlp-2026.12.12-py3-none-any.whl 76b13e5485f34841bf10807be1103bb9d8e0551c0aef9aedbfd0e8eb69d9d974
 get yt_dlp_ejs-0.9.0-py3-none-any.whl https://files.pythonhosted.org/packages/96/5b/283da7401a1450e3da44781dc95c6877ffb66769094e4cccf2a3f5443a66/yt_dlp_ejs-0.9.0-py3-none-any.whl 26645e3c6ef8cf9fe1ecd99fbbc56c4e2571ee00d0e405bf042b8ceeed55659b
+get ffmpeg-9.1.tar.xz https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+get mutagen-1.48.1-py3-none-any.whl https://files.pythonhosted.org/packages/47/d8/a29e4e3991765e7ce4ed1f7e4074fe1ba9da03e0048639734de60f9cadb9/mutagen-1.48.1-py3-none-any.whl 4f077fe87d3fc7fba259aa63d8c026b18382ca6a42ef37c61e16f1b1b5b82fe7
 get certifi-2026.11.20-py3-none-any.whl https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl 7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+
+# ----- winit (the window library) with RustyTube's patch -----
+# winit 0.30 ignores scroll and hover events on Android; the Quest's thumbsticks send scroll
+# events. quest/Cargo.toml uses this patched copy ([patch.crates-io]).
+WINIT_VER=0.30.13
+WINIT_SRC="$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/winit-$WINIT_VER 2>/dev/null | head -1)"
+if [ -z "$WINIT_SRC" ]; then
+    (cd "$QUEST" && cargo fetch -q 2>/dev/null) || true # fails until the patched copy exists: that's fine
+    (cd "$ROOT" && cargo fetch -q)
+    WINIT_SRC="$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/winit-$WINIT_VER | head -1)"
+fi
+WINIT_OUT="$DEPS/winit-$WINIT_VER-patched"
+WINIT_STAMP="$(sha256sum "$QUEST/winit-android-scroll.patch" | cut -c1-16)"
+if [ "$(cat "$WINIT_OUT/.patched" 2>/dev/null)" != "$WINIT_STAMP" ]; then
+    rm -rf "$WINIT_OUT" && cp -r "$WINIT_SRC" "$WINIT_OUT" && chmod -R u+w "$WINIT_OUT"
+    patch -s -d "$WINIT_OUT" -p1 < "$QUEST/winit-android-scroll.patch"
+    echo "$WINIT_STAMP" > "$WINIT_OUT/.patched"
+fi
 
 # ----- RustyTube itself -----
 echo "building RustyTube $VERSION_NAME for $ABI"
@@ -96,6 +116,46 @@ cp "$PREFIX"/lib/libpython3.14.so "$PREFIX"/lib/lib*_python.so "$WORK/lib/$ABI/"
 "$LLVM/$TRIPLE$API-clang" -O2 -fPIE -pie -DYTDLP -I "$PREFIX/include/python3.14" "$QUEST/pyrun.c" \
     -L "$PREFIX/lib" -lpython3.14 -o "$WORK/lib/$ABI/libytdlp.so"
 
+# ----- A small FFmpeg program for downloads -----
+# yt-dlp needs the ffmpeg program to join a video's picture and sound into one file, to save
+# audio and to add thumbnails. Only those parts are built (no network, no video encoders),
+# into one self-contained program. Built once and kept in quest/.deps.
+FF_VER=9.1
+FF_OPTS=(
+    --disable-everything --disable-autodetect --disable-doc --disable-debug --disable-network
+    --disable-shared --enable-static --enable-pic --enable-zlib
+    --disable-ffplay --enable-ffmpeg --enable-ffprobe
+    --enable-avfilter --enable-swscale --enable-swresample
+    --enable-protocol=file,pipe
+    --enable-demuxer=ffmetadata,mov,matroska,mp3,aac,ogg,wav,flac,image2,webp_pipe,png_pipe,jpeg_pipe,image_webp_pipe,image_png_pipe,image_jpeg_pipe
+    --enable-muxer=mp4,ipod,mov,matroska,webm,mp3,adts,ogg,opus,flac,image2,mjpeg,ffmetadata
+    --enable-decoder=aac,opus,vorbis,mp3,flac,pcm_s16le,mjpeg,png,webp
+    --enable-encoder=aac,mjpeg,png
+    --enable-parser=aac,h264,hevc,vp8,vp9,av1,opus,vorbis,mpegaudio,flac,mjpeg,png,webp
+    --enable-bsf=aac_adtstoasc,vp9_superframe,vp9_superframe_split,h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,av1_frame_split,null
+    --enable-filter=scale,format,null,anull,aformat,aresample,copy,crop
+)
+FF_OUT="$DEPS/ffmpeg-$FF_VER-$ARCH-$(echo "${FF_OPTS[*]}" | sha256sum | cut -c1-8)"
+if [ ! -x "$FF_OUT/ffmpeg" ]; then
+    echo "building FFmpeg $FF_VER for $ABI (once, a few minutes)"
+    FFSRC="$WORK/ffmpeg-src"
+    mkdir -p "$FFSRC" && tar xJf "$DEPS/ffmpeg-$FF_VER.tar.xz" -C "$FFSRC" --strip-components=1
+    case "$ARCH" in arm64) FFARCH=aarch64; FFASM=() ;; x86_64) FFARCH=x86_64; FFASM=(--disable-x86asm) ;; esac
+    (cd "$FFSRC" && ./configure --prefix="$FFSRC/out" --target-os=android --arch="$FFARCH" --enable-cross-compile \
+        --cc="$LLVM/$TRIPLE$API-clang" --cxx="$LLVM/$TRIPLE$API-clang++" --ar="$LLVM/llvm-ar" --nm="$LLVM/llvm-nm" \
+        --ranlib="$LLVM/llvm-ranlib" --strip="$LLVM/llvm-strip" --pkg-config=false "${FFASM[@]}" "${FF_OPTS[@]}" >/dev/null \
+        && make -j"$(nproc)" ffmpeg ffprobe >/dev/null 2>&1) || { echo "FFmpeg didn't build (see $FFSRC/ffbuild/config.log)"; exit 1; }
+    mkdir -p "$FF_OUT"
+    "$LLVM/llvm-strip" -o "$FF_OUT/ffmpeg" "$FFSRC/ffmpeg"
+    "$LLVM/llvm-strip" -o "$FF_OUT/ffprobe" "$FFSRC/ffprobe"
+    rm -rf "$FFSRC"
+fi
+# Android only runs programs from the app's library folder, named lib*.so. The app links
+# them as "ffmpeg" and "ffprobe" in a folder on its PATH (see src/android.rs).
+cp "$FF_OUT/ffmpeg" "$WORK/lib/$ABI/libffmpeg.so"
+cp "$FF_OUT/ffprobe" "$WORK/lib/$ABI/libffprobe.so"
+chmod 755 "$WORK/lib/$ABI/libffmpeg.so" "$WORK/lib/$ABI/libffprobe.so"
+
 # QuickJS (a self-contained program) for yt-dlp's JavaScript checks.
 cp "$DEPS/qjs-$QJS_VER-$PYARCH" "$WORK/lib/$ABI/libqjs.so"
 chmod 755 "$WORK/lib/$ABI/libqjs.so" "$WORK/lib/$ABI/libpyrun.so" "$WORK/lib/$ABI/libytdlp.so"
@@ -112,7 +172,8 @@ cp -r "$PREFIX/lib/python3.14/." "$LIBPY/"
 rm -rf "$LIBPY"/{test,idlelib,tkinter,turtledemo,ensurepip,pydoc_data,lib2to3,__phello__} "$LIBPY"/config-3.14-*
 find "$LIBPY" -name "__pycache__" -prune -exec rm -rf {} +
 mkdir -p "$LIBPY/site-packages"
-for w in yt_dlp-2026.12.12 yt_dlp_ejs-0.9.0 certifi-2026.11.20; do
+# (mutagen: yt-dlp uses it to put the thumbnail on downloaded audio as cover art)
+for w in yt_dlp-2026.12.12 yt_dlp_ejs-0.9.0 certifi-2026.11.20 mutagen-1.48.1; do
     unzip -q -o "$DEPS/$w-py3-none-any.whl" -d "$LIBPY/site-packages"
 done
 # QuickJS (the only JavaScript engine on the Quest) needs ~17 s to prepare YouTube's player code.

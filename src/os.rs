@@ -71,7 +71,12 @@ pub fn runtime_dir() -> PathBuf {
 
 /// One of your standard folders: kind is "VIDEOS", "PICTURES", "DOWNLOAD" or "MUSIC".
 pub fn user_dir(kind: &str, fallback: &str) -> PathBuf {
-    #[cfg(not(windows))]
+    // Meta Quest: the app's folder on the Quest's storage, where SideQuest can copy files off.
+    #[cfg(target_os = "android")]
+    if let Some(ext) = std::env::var_os("RUSTYTUBE_ANDROID_EXTERNAL") {
+        return PathBuf::from(ext).join(fallback);
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         if let Ok(o) = Command::new("xdg-user-dir").arg(kind).stdin(Stdio::null()).stderr(Stdio::null()).output() {
             let p = String::from_utf8_lossy(&o.stdout).trim().to_string();

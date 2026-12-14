@@ -1,0 +1,56 @@
+--- a/src/platform_impl/android/mod.rs
++++ b/src/platform_impl/android/mod.rs
+@@ -6,7 +6,7 @@
+ use std::sync::{mpsc, Arc, Mutex};
+ use std::time::{Duration, Instant};
+ 
+-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
++use android_activity::input::{Axis, InputEvent, KeyAction, Keycode, MotionAction};
+ use android_activity::{
+     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
+ };
+@@ -377,6 +377,44 @@
+                 let window_id = window::WindowId(WindowId);
+                 let device_id = event::DeviceId(DeviceId(motion_event.device_id()));
+ 
++                // RustyTube: the Meta Quest's thumbsticks (and mouse wheels) send scroll events, and
++                // pointing without pressing sends hover moves. winit 0.30 drops both on Android.
++                match motion_event.action() {
++                    MotionAction::Scroll | MotionAction::HoverMove | MotionAction::HoverEnter => {
++                        let p = motion_event.pointer_at_index(0);
++                        let position = PhysicalPosition { x: p.x() as f64, y: p.y() as f64 };
++                        callback(
++                            event::Event::WindowEvent {
++                                window_id,
++                                event: event::WindowEvent::CursorMoved { device_id, position },
++                            },
++                            self.window_target(),
++                        );
++                        if motion_event.action() == MotionAction::Scroll {
++                            let (h, v) = (p.axis_value(Axis::Hscroll), p.axis_value(Axis::Vscroll));
++                            callback(
++                                event::Event::WindowEvent {
++                                    window_id,
++                                    event: event::WindowEvent::MouseWheel {
++                                        device_id,
++                                        delta: event::MouseScrollDelta::LineDelta(h, v),
++                                        phase: event::TouchPhase::Moved,
++                                    },
++                                },
++                                self.window_target(),
++                            );
++                        }
++                        return input_status;
++                    },
++                    MotionAction::HoverExit => {
++                        callback(
++                            event::Event::WindowEvent { window_id, event: event::WindowEvent::CursorLeft { device_id } },
++                            self.window_target(),
++                        );
++                        return input_status;
++                    },
++                    _ => {},
++                }
+                 let phase = match motion_event.action() {
+                     MotionAction::Down | MotionAction::PointerDown => {
+                         Some(event::TouchPhase::Started)

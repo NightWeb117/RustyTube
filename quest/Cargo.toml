@@ -36,3 +36,8 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# winit with scroll/hover events on Android (the Quest's thumbsticks); build-apk.sh makes this copy
+# from quest/winit-android-scroll.patch.
+[patch.crates-io]
+winit = { path = ".deps/winit-0.30.13-patched" }

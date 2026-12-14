@@ -3421,7 +3421,7 @@ impl DlKind {
         match self {
             DlKind::Video(0) => "Video • best quality".into(),
             DlKind::Video(h) => format!("Video • {h}p"),
-            DlKind::Audio => "Audio • MP3".into(),
+            DlKind::Audio => if cfg!(target_os = "android") { "Audio • M4A" } else { "Audio • MP3" }.into(),
         }
     }
 }
@@ -3509,6 +3509,8 @@ fn run_download(v: &Video, kind: DlKind, cookies: Option<String>, send: impl Fn(
         // Best: whatever looks best. Fixed sizes: prefer H.264, which plays on anything.
         DlKind::Video(0) => cmd.args(["-f", "bv*+ba/b", "-S", "res,ext:mp4:m4a", "--merge-output-format", "mp4"]),
         DlKind::Video(h) => cmd.args(["-f", "bv*+ba/b", "-S", &format!("res:{h},vcodec:h264,ext:mp4:m4a"), "--merge-output-format", "mp4"]),
+        // Meta Quest: M4A (its FFmpeg has no MP3 encoder; YouTube's M4A sound is kept as it is).
+        DlKind::Audio if cfg!(target_os = "android") => cmd.args(["-f", "ba[ext=m4a]/ba/b", "-x", "--audio-format", "m4a", "--embed-thumbnail"]),
         DlKind::Audio => cmd.args(["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "0", "--embed-thumbnail"]),
     };
     if let Some(f) = cookies {
@@ -3586,7 +3588,7 @@ fn download_menu(ui: &mut egui::Ui, text: &str) -> Option<DlKind> {
         }
         ui.separator();
         ui.label(RichText::new("Sound only").color(tc().sub).size(12.5));
-        if ui.button("🎵  Audio (MP3)").clicked() {
+        if ui.button(if cfg!(target_os = "android") { "🎵  Audio (M4A)" } else { "🎵  Audio (MP3)" }).clicked() {
             pick = Some(DlKind::Audio);
             ui.close_menu();
         }
